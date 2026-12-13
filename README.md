@@ -75,4 +75,4 @@ See [BUILDING.md](BUILDING.md).
 
 ## Preview (Version 1.0.2)
 
-![The app with 8 accounts, all of them in game (usernames hidden)](docs/screenshot.png)
+![The app with 8 accounts (usernames hidden)](docs/screenshot.png)
