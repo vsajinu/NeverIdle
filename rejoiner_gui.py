@@ -558,6 +558,23 @@ def gear_image(size, color=FG):
     return _PILTk.PhotoImage(img.resize((size, size), _PILImage.LANCZOS))
 
 
+def stats_image(size, color=FG):
+    """Bar-chart icon (three rounded bars on a baseline) to sit next to the gear."""
+    ss = 8
+    n = size * ss
+    img = _PILImage.new("RGBA", (n, n), (0, 0, 0, 0))
+    d = _PILDraw.Draw(img)
+    w = round(n * 0.062) | 1
+    base = n * 0.86
+    bar_w = n * 0.17
+    for x, top in ((0.17, 0.52), (0.415, 0.22), (0.66, 0.38)):
+        x1 = n * x
+        d.rounded_rectangle((x1, n * top, x1 + bar_w, base - w * 1.6), radius=bar_w / 3,
+                            outline=color, width=w)
+    d.rounded_rectangle((n * 0.08, base - w / 2, n * 0.92, base + w / 2), radius=w / 2, fill=color)
+    return _PILTk.PhotoImage(img.resize((size, size), _PILImage.LANCZOS))
+
+
 def make_card(parent):
     """A card panel. Returns (outer, inner): pack/grid the outer one, put content in
     the inner one. Bubbly: soft rounded corners; classic: square with a thin border."""
@@ -1412,6 +1429,109 @@ class WebView:
             self.server.shutdown()
 
 
+# ==================================================================== statistics
+STATS_PATH = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "RobloxAutoRejoiner" / "stats.json"
+STATS_KEEP_DAYS = 30
+
+
+def fmt_dur(secs, seconds=False):
+    """6h 24m / 1d 3h / 12m / <1m. seconds=True: 23s / 1m 05s (for short times)."""
+    secs = max(0, int(secs))
+    d, rest = divmod(secs, 86400)
+    h, rest = divmod(rest, 3600)
+    m, sec = divmod(rest, 60)
+    if d:
+        return f"{d}d {h}h"
+    if h:
+        return f"{h}h {m:02d}m"
+    if seconds:
+        return f"{m}m {sec:02d}s" if m else f"{sec}s"
+    return f"{m}m" if m else "<1m"
+
+
+def fmt_ago(ts):
+    if not ts:
+        return "never"
+    secs = time.time() - ts
+    if secs < 60:
+        return "just now"
+    return fmt_dur(secs) + " ago"
+
+
+class StatsStore:
+    """Per-account statistics, kept in their own file (not config.json) for 30 days.
+    days[date][account id] = play (s in game), expected (s auto-rejoin wanted it in game),
+    up (s of expected it really was), ok / fail (rejoins), rec (total recovery seconds).
+    All-time: longest uninterrupted in-game stretch and last disconnect per account."""
+
+    def __init__(self, path=STATS_PATH):
+        self.path = path
+        try:
+            self.data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(self.data, dict):
+                raise ValueError
+        except (OSError, ValueError):
+            self.data = {}
+        for k in ("days", "longest", "last_dc"):
+            self.data.setdefault(k, {})
+        self.dirty = False
+
+    @staticmethod
+    def today():
+        return time.strftime("%Y-%m-%d")
+
+    def day(self, acc_id, date=None):
+        d = self.data["days"].setdefault(date or self.today(), {})
+        return d.setdefault(acc_id, {"play": 0.0, "expected": 0.0, "up": 0.0,
+                                     "ok": 0, "fail": 0, "rec": 0.0})
+
+    def add_time(self, acc_id, play, expected, up):
+        if play or expected:
+            row = self.day(acc_id)
+            row["play"] += play
+            row["expected"] += expected
+            row["up"] += up
+            self.dirty = True
+
+    def longest_at_least(self, acc_id, secs):
+        if secs > self.data["longest"].get(acc_id, 0):
+            self.data["longest"][acc_id] = secs
+            self.dirty = True
+
+    def disconnect(self, acc_id):
+        self.data["last_dc"][acc_id] = time.time()
+        self.dirty = True
+
+    def rejoined(self, acc_id, recovery):
+        row = self.day(acc_id)
+        row["ok"] += 1
+        row["rec"] += recovery
+        self.dirty = True
+
+    def failed(self, acc_id):
+        self.day(acc_id)["fail"] += 1
+        self.dirty = True
+
+    def reset(self):
+        self.data = {"days": {}, "longest": {}, "last_dc": {}}
+        self.dirty = True
+        self.save()
+
+    def save(self):
+        if not self.dirty:
+            return
+        cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - STATS_KEEP_DAYS * 86400))
+        self.data["days"] = {d: v for d, v in self.data["days"].items() if d >= cutoff}
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_name(self.path.name + ".tmp")
+            tmp.write_text(json.dumps(self.data), encoding="utf-8")
+            os.replace(tmp, self.path)
+            self.dirty = False
+        except OSError:
+            pass
+
+
 # ======================================================================= engine
 class Engine(threading.Thread):
     """Background worker: launches accounts and keeps them in game."""
@@ -1430,7 +1550,9 @@ class Engine(threading.Thread):
             "pid": None, "log_path": None, "log_pos": 0,
             "next_try": 0.0, "fails": 0, "force": False,
             "hung": 0, "offline": False, "in_game": False, "launched_at": 0.0,
-            "uid": None})
+            "uid": None,
+            "down": False,      # disconnected and not back in game yet (for statistics)
+            "awaiting": False})  # a rejoin attempt for that disconnect is under way
 
     def account_uid(self, acc, st):
         if not st["uid"]:
@@ -1589,6 +1711,8 @@ class Engine(threading.Thread):
                 self.status(acc["id"], "Running (was already in game)", pid=pid)
                 self.log(f"Already in game (PID {pid}) - leaving it alone.", acc["name"])
             elif dc > max(join, home):
+                st["down"] = True
+                self.app.post("stat", "down", acc["id"], pid)
                 kill(pid)
                 self.log(f"Disconnected before Start (PID {pid}) - closing it to rejoin.", acc["name"])
             else:
@@ -1641,6 +1765,8 @@ class Engine(threading.Thread):
                 return
         elif IN_GAME_RE.search(text):
             st["in_game"] = True
+        if st["in_game"] and st["down"]:  # back in game: that disconnect is over
+            st["down"] = st["awaiting"] = False
         if (st["log_path"] and not st["in_game"]
                 and time.time() - st["launched_at"] > self.settings()["join_timeout_sec"]):
             self.restart(acc, st, "Never got into the game")
@@ -1684,6 +1810,9 @@ class Engine(threading.Thread):
         return raw.decode("utf-8", "ignore")
 
     def retry_later(self, acc, st, why):
+        if st["down"]:
+            self.app.post("stat", "fail", acc["id"], None)
+            st["awaiting"] = False
         st["fails"] += 1
         delay = min(60 * st["fails"], 600)
         st["next_try"] = time.time() + delay
@@ -1692,6 +1821,13 @@ class Engine(threading.Thread):
 
     def launch(self, acc, st, reason=None):
         s = self.settings()
+        if reason and reason != "Rejoin requested":
+            if st["awaiting"]:  # the last rejoin didn't get it back in game
+                self.app.post("stat", "fail", acc["id"], None)
+                st["awaiting"] = False
+            elif not st["down"]:
+                st["down"] = True
+                self.app.post("stat", "down", acc["id"], st["pid"])
         if reason:
             self.log(f"{reason} -> rejoining", acc["name"])
         st.update(pid=None, log_path=None, log_pos=0, hung=0, in_game=False,
@@ -1761,6 +1897,8 @@ class Engine(threading.Thread):
                 self.wait(1)
 
         st["fails"] = 0
+        if st["down"]:
+            st["awaiting"] = True
         st["next_try"] = time.time() + s["min_seconds_between_rejoins"]
         where = f"private server in {acc['place_id']}" if acc.get("link_code") else f"place {acc['place_id']}"
         self.status(acc["id"], "Running" if st["log_path"] else "Running (crash detection only)", pid=st["pid"])
@@ -2268,6 +2406,13 @@ class App(tk.Tk):
         self.presence = {}  # account id -> game / online / offline
         self.win_pid = {}   # account id -> its Roblox window on this PC (from the watcher)
         self.pid_started = {}  # pid -> when that window opened (for the runtime column)
+        self.stat_store = StatsStore()
+        self.session_started = None  # when Start was pressed
+        self.in_game_since = {}      # account id -> start of its current in-game stretch
+        self.down_since = {}         # account id -> (when it disconnected, its old window pid)
+        self.stats_win = None
+        self._stats_tick = time.time()
+        self._stats_saved = time.time()
         self.dots = {state: self.make_dot(color) for state, color in self.PRESENCE_COLORS.items()}
         self.box_off, self.box_on = self.make_checkbox(False), self.make_checkbox(True)
 
@@ -2277,6 +2422,7 @@ class App(tk.Tk):
         self.set_running(False)
         self.after(200, self.drain)
         self.after(15000, self.tick_runtimes)
+        self.after(5000, self.tick_stats)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.start_web()
         self.watcher = PresenceWatcher(self)
@@ -2420,6 +2566,13 @@ class App(tk.Tk):
         gear = {"image": self.gear_img} if self.gear_img else {"text": "⚙"}
         ttk.Button(foot, style="Icon.TButton", command=self.open_settings, cursor="hand2",
                    **gear).pack(side="right")
+        try:
+            self.stats_img = stats_image(px(22)) if _PILImage else None
+        except Exception:
+            self.stats_img = None
+        chart = {"image": self.stats_img} if self.stats_img else {"text": "📊"}
+        ttk.Button(foot, style="Icon.TButton", command=self.open_stats, cursor="hand2",
+                   **chart).pack(side="right", padx=(0, px(6)))
         self.pulse_on = False
 
         # activity log card
@@ -2606,6 +2759,14 @@ class App(tk.Tk):
                     _, acc_id, got = ev
                     # opens a dialog: run it outside this loop so events keep flowing
                     self.after(0, lambda a=acc_id, g=got: self.finish_browser_login(a, g))
+                elif ev[0] == "stat":
+                    _, kind, acc_id, pid = ev
+                    if kind == "down":
+                        self.stat_store.disconnect(acc_id)
+                        self.down_since.setdefault(acc_id, (time.time(), pid))
+                        self.in_game_since.pop(acc_id, None)  # that stretch is over
+                    elif kind == "fail":
+                        self.stat_store.failed(acc_id)
                 elif ev[0] == "window":
                     _, acc_id, pid = ev
                     self.win_pid[acc_id] = pid
@@ -2758,15 +2919,7 @@ class App(tk.Tk):
                 started = self.pid_started[pid] = psutil.Process(pid).create_time()
             except psutil.Error:
                 return ""
-        secs = max(0, int(time.time() - started))
-        d, rest = divmod(secs, 86400)
-        h, rest = divmod(rest, 3600)
-        m = rest // 60
-        if d:
-            return f"{d}d {h}h"
-        if h:
-            return f"{h}h {m:02d}m"
-        return f"{m}m" if m else "<1m"
+        return fmt_dur(time.time() - started)
 
     def update_runtime(self, acc_id=None):
         for i in ([acc_id] if acc_id else self.tree.get_children()):
@@ -2780,6 +2933,192 @@ class App(tk.Tk):
             live = set(self.pids.values()) | set(self.win_pid.values())
             self.pid_started = {p: t for p, t in self.pid_started.items() if p in live}
         self.after(15000, self.tick_runtimes)
+
+    # ---------------------------------------------------------------- statistics
+    def tick_stats(self):
+        """Every 5s: add time in game, update in-game stretches, spot finished rejoins."""
+        now = time.time()
+        dt = min(now - self._stats_tick, 60)  # PC slept: don't count the gap
+        self._stats_tick = now
+        running = self.engine is not None
+        for a in self.snapshot_accounts():
+            i = a["id"]
+            in_game = self.presence.get(i) == "game"
+            if in_game:
+                if i not in self.in_game_since:
+                    # already in game when first seen (e.g. the app was just opened):
+                    # count from when its window opened, not from now
+                    pid = self.pids.get(i) or self.win_pid.get(i)
+                    started = self.pid_started.get(pid)
+                    if pid and started is None:
+                        try:
+                            started = self.pid_started[pid] = psutil.Process(pid).create_time()
+                        except psutil.Error:
+                            started = None
+                    self.in_game_since[i] = min(started or now, now)
+                since = self.in_game_since[i]
+                self.stat_store.longest_at_least(i, now - since)
+                down = self.down_since.get(i)
+                # back in game in a NEW window: the rejoin worked
+                if down and self.win_pid.get(i) not in (None, down[1]):
+                    self.stat_store.rejoined(i, now - down[0])
+                    del self.down_since[i]
+            else:
+                self.in_game_since.pop(i, None)
+            expected = running and a["enabled"]
+            self.stat_store.add_time(i, dt if in_game else 0, dt if expected else 0,
+                                     dt if expected and in_game else 0)
+        if now - self._stats_saved > 60:
+            self._stats_saved = now
+            self.stat_store.save()
+        self.after(5000, self.tick_stats)
+
+    def stats_rows(self):
+        """(account, today's numbers, session secs, longest secs, last disconnect) per account."""
+        now = time.time()
+        rows = []
+        for a in self.snapshot_accounts():
+            i = a["id"]
+            day = self.stat_store.data["days"].get(StatsStore.today(), {}).get(
+                i, {"play": 0, "expected": 0, "up": 0, "ok": 0, "fail": 0, "rec": 0})
+            since = self.in_game_since.get(i)
+            rows.append((a, day, now - since if since else None,
+                         self.stat_store.data["longest"].get(i, 0),
+                         self.stat_store.data["last_dc"].get(i)))
+        return rows
+
+    def open_stats(self):
+        """Statistics window behind the chart button (bottom right, next to the gear)."""
+        if self.stats_win and self.stats_win.winfo_exists():
+            self.stats_win.lift()
+            return
+        win = self.stats_win = tk.Toplevel(self)
+        win.withdraw()
+        win.title("Statistics")
+        win.transient(self)
+        win.minsize(px(760), px(420))
+        body = ttk.Frame(win, padding=px(16))
+        body.pack(fill="both", expand=True)
+
+        head = tk.Frame(body, bg=BG)
+        head.pack(fill="x")
+        tk.Label(head, text="✦ STATISTICS", bg=BG, fg=ACCENT_HOVER, font=(FONT, 11, "bold")).pack(side="left")
+        tk.Label(head, text="today, since midnight  ·  longest session and last disconnect: all time",
+                 bg=BG, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
+
+        # summary cards, 4 per row
+        grid = tk.Frame(body, bg=BG)
+        grid.pack(fill="x", pady=(px(10), px(4)))
+        cards = {}
+        spec = [("session", "Current session uptime", ACCENT_HOVER),
+                ("play", "Total playtime today", CYAN),
+                ("ok", "Successful rejoins", GREEN),
+                ("fail", "Failed rejoins", PINK),
+                ("uptime", "Connection uptime", GREEN),
+                ("last", "Last disconnect", YELLOW),
+                ("longest", "Longest uninterrupted session", CYAN),
+                ("rec", "Average recovery time", ACCENT_HOVER)]
+        for n, (key, label, color) in enumerate(spec):
+            outer, inner = make_card(grid)
+            outer.grid(row=n // 4, column=n % 4, sticky="nsew", padx=px(4), pady=px(4))
+            value = tk.Label(inner, text="—", bg=CARD, fg=color, font=(FONT, 17, "bold"), anchor="w")
+            value.pack(fill="x", padx=px(10), pady=(px(6), 0))
+            tk.Label(inner, text=label, bg=CARD, fg=FG, font=(FONT, 9), anchor="w").pack(
+                fill="x", padx=px(10))
+            sub = tk.Label(inner, text="", bg=CARD, fg=FG_DIM, font=(FONT, 8), anchor="w")
+            sub.pack(fill="x", padx=px(10), pady=(0, px(6)))
+            cards[key] = (value, sub)
+        for c in range(4):
+            grid.columnconfigure(c, weight=1, uniform="card")
+
+        # per-account table
+        tk.Label(body, text="✦ PER ACCOUNT", bg=BG, fg=ACCENT_HOVER, font=(FONT, 9, "bold")).pack(
+            anchor="w", pady=(px(10), px(4)))
+        t_outer, t_card = make_card(body)
+        t_outer.pack(fill="both", expand=True)
+        cols = [("name", "ACCOUNT", 150, "w"), ("session", "SESSION", 80, "center"),
+                ("play", "TODAY", 80, "center"), ("ok", "REJOINS", 70, "center"),
+                ("fail", "FAILED", 65, "center"), ("uptime", "UPTIME", 70, "center"),
+                ("last", "LAST DISCONNECT", 150, "center"), ("longest", "LONGEST", 80, "center"),
+                ("rec", "AVG RECOVERY", 125, "center")]
+        tree = ttk.Treeview(t_card, columns=[c[0] for c in cols], show="headings", height=8,
+                            selectmode="none")
+        for c, text, w, anchor in cols:
+            tree.heading(c, text=text, anchor=anchor)
+            tree.column(c, width=px(w), anchor=anchor, stretch=(c == "name"))
+        tree.tag_configure("alt", background=ROW_ALT)
+        tree.tag_configure("good", foreground=GREEN)
+        tree.tag_configure("idle", foreground=FG_DIM)
+        sy = ttk.Scrollbar(t_card, orient="vertical", command=tree.yview)
+        tree.configure(yscrollcommand=sy.set)
+        tree.pack(side="left", fill="both", expand=True, padx=px(2), pady=px(2))
+        sy.pack(side="right", fill="y")
+
+        foot = ttk.Frame(body)
+        foot.pack(fill="x", pady=(px(12), 0))
+        ttk.Label(foot, text="Uptime = time in game while auto-rejoin was on. Saved on this PC.",
+                  foreground=FG_DIM, font=(FONT, 8)).pack(side="left")
+        ttk.Button(foot, text="Done", command=win.destroy).pack(side="right")
+
+        def reset():
+            if messagebox.askyesno(APP_TITLE, "Reset all statistics?\nThis can't be undone.", parent=win):
+                self.stat_store.reset()
+                self.in_game_since.clear()
+                refresh(once=True)
+
+        ttk.Button(foot, text="Reset", command=reset, style="Danger.TButton").pack(
+            side="right", padx=(0, px(8)))
+
+        def pct(up, expected):
+            return f"{100 * up / expected:.1f}%" if expected >= 30 else "—"
+
+        def refresh(once=False):
+            if not win.winfo_exists():
+                return
+            rows = self.stats_rows()
+            tot = {k: sum(r[1][k] for r in rows) for k in ("play", "expected", "up", "ok", "fail", "rec")}
+            v = {}
+            v["session"] = ((fmt_dur(time.time() - self.session_started), "since you pressed Start")
+                            if self.session_started else ("Idle", "press Start to begin"))
+            in_now = sum(1 for r in rows if r[2] is not None)
+            v["play"] = (fmt_dur(tot["play"]), f"all accounts  ·  {in_now} in game now")
+            v["ok"] = (str(tot["ok"]), "back in game after a disconnect")
+            v["fail"] = (str(tot["fail"]), "attempts that didn't get back in")
+            v["uptime"] = (pct(tot["up"], tot["expected"]), "in game while auto-rejoin was on")
+            last = max((r for r in rows if r[4]), key=lambda r: r[4], default=None)
+            v["last"] = ((fmt_ago(last[4]), self.shown_name(last[0]["name"])) if last
+                         else ("never", "no disconnects yet"))
+            best = max(rows, key=lambda r: max(r[3], r[2] or 0), default=None)
+            best_s = max(best[3], best[2] or 0) if best else 0
+            v["longest"] = ((fmt_dur(best_s), self.shown_name(best[0]["name"])) if best_s
+                            else ("—", "no sessions yet"))
+            v["rec"] = ((fmt_dur(tot["rec"] / tot["ok"], seconds=True), "disconnect → back in game")
+                        if tot["ok"] else ("—", "no rejoins yet"))
+            for key, (text, sub) in v.items():
+                cards[key][0].configure(text=text)
+                cards[key][1].configure(text=sub)
+            tree.delete(*tree.get_children())
+            for n, (a, day, session, longest, last_dc) in enumerate(rows):
+                tags = ["good" if session is not None else "idle"] + (["alt"] if n % 2 else [])
+                tree.insert("", "end", tags=tags, values=(
+                    self.shown_name(a["name"]),
+                    fmt_dur(session) if session is not None else "—",
+                    fmt_dur(day["play"]) if day["play"] >= 1 else "—",
+                    day["ok"], day["fail"], pct(day["up"], day["expected"]),
+                    fmt_ago(last_dc), fmt_dur(max(longest, session or 0)) if (longest or session) else "—",
+                    fmt_dur(day["rec"] / day["ok"], seconds=True) if day["ok"] else "—"))
+            if not once:
+                win.after(2000, refresh)
+
+        refresh()
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.update_idletasks()
+        w, h = max(win.winfo_reqwidth(), px(960)), win.winfo_reqheight()
+        x = self.winfo_rootx() + (self.winfo_width() - w) // 2
+        y = self.winfo_rooty() + (self.winfo_height() - h) // 2
+        win.geometry(f"{w}x{h}+{max(x, 0)}+{max(y, 0)}")
+        win.deiconify()
+        dark_titlebar(win)
 
     def row_tags(self, a, index):
         tags = [status_tag(self.row_status(a))]
@@ -3033,6 +3372,7 @@ class App(tk.Tk):
         self.fix_launch_record("They'll be rejoined right after.")
         self.engine = Engine(self)
         self.engine.start()
+        self.session_started = time.time()
         self.set_running(True)
 
     def kill_all(self):
@@ -3100,6 +3440,8 @@ class App(tk.Tk):
         else:
             self.bar.configure(fg=FG_DIM, text="Idle")
             self.dot.configure(fg=FG_DIM)
+            self.session_started = None
+            self.down_since.clear()  # nothing will rejoin them now
 
     def rejoin_selected(self):
         sel = self.selected()
@@ -3243,6 +3585,10 @@ class App(tk.Tk):
         try:
             if self.web:
                 self.web.stop()
+        except Exception:
+            pass
+        try:
+            self.stat_store.save()
         except Exception:
             pass
         try:

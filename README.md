@@ -27,6 +27,7 @@ A small Windows app that runs several Roblox accounts at once and keeps them in 
 - **Per-account FPS cap.** Set it in **Edit** (leave it blank for no cap). See [FPS cap](#fps-cap) below.
 - **Kill all** closes every Roblox window. **Hide Usernames** is there for screen sharing.
 - **Cleans up Roblox's tray icons.** It closes Roblox's leftover background tray processes, but never the one Roblox still needs.
+- **Statistics** (chart button, bottom right, next to the gear): current session uptime, total playtime today, successful and failed rejoins, connection uptime, last disconnect, longest uninterrupted session and average recovery time, overall and per account. Saved on your PC for 30 days.
 - **⚙ Settings** (gear, bottom right) holds the check interval, the gap between launches, the rounded "bubbly" look and the phone view.
 - **Optional phone view** shows statuses and the log on your phone: on the same Wi-Fi, or from anywhere with [Tailscale](https://tailscale.com/) installed on both the PC and the phone. It's off by default; turn it on in **⚙ Settings**.
 
