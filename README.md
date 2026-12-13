@@ -73,6 +73,6 @@ See [BUILDING.md](BUILDING.md).
 
 [MIT](LICENSE)
 
-## Preview (Version 1.0.1)
+## Preview (Version 1.0.2)
 
 ![The app with 8 accounts, all of them in game (usernames hidden)](docs/screenshot.png)

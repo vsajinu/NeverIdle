@@ -36,7 +36,7 @@ $text = [IO.File]::ReadAllText($py)
 $text = [regex]::Replace($text, '(?m)^APP_VERSION = "[\d.]+"', "APP_VERSION = `"$Version`"")
 [IO.File]::WriteAllText($py, $text, (New-Object Text.UTF8Encoding($false)))
 Write-Host "Version: $current -> $Version"
-foreach ($readme in "$src\README.md", "$PSScriptRoot\README.md") {   # "## Preview (Version x.y.z)"
+foreach ($readme in @("$PSScriptRoot\README.md")) {   # "## Preview (Version x.y.z)"
     $t = [IO.File]::ReadAllText($readme)
     $t = [regex]::Replace($t, '(?m)^## Preview \(Version [\d.]+\)', "## Preview (Version $Version)")
     [IO.File]::WriteAllText($readme, $t, (New-Object Text.UTF8Encoding($false)))
