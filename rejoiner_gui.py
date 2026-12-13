@@ -1472,8 +1472,8 @@ WEB_PAGE = """<!DOCTYPE html>
 <div class="view on" id="v-home">
   <div class="ctl">
     <button class="btn go" id="run">▶ Start</button>
-    <button class="btn" id="rjall">↻ Rejoin all</button>
-    <button class="btn danger" id="clall">✕ Close all</button>
+    <button class="btn" id="rjall">↻ Rejoin All</button>
+    <button class="btn danger" id="clall">✕ Close All</button>
   </div>
   <div class="card" id="accCard">
     <div class="title">✦ ACCOUNTS <span class="sub" id="cnt"></span></div>
@@ -1482,9 +1482,9 @@ WEB_PAGE = """<!DOCTYPE html>
   <div class="card" id="logCard">
     <div class="title">✦ ACTIVITY <span class="sub" id="logcnt"></span></div>
     <div class="tools">
-      <input id="q" type="search" placeholder="Search events…" autocomplete="off">
-      <select id="who"><option value="*">All accounts</option></select>
-      <button class="chip" id="err">Errors only</button>
+      <input id="q" type="search" placeholder="Search Events…" autocomplete="off">
+      <select id="who"><option value="*">All Accounts</option></select>
+      <button class="chip" id="err">Errors Only</button>
       <button class="chip ctlonly" id="clr">🗑 Clear</button>
     </div>
     <div class="scroll" id="log"><div class="empty">No activity yet.</div></div>
@@ -1608,8 +1608,8 @@ function renderAccounts(d) {
   const names = d.accounts.map(a => a.name), sel = $('who');
   const want = ['*', ...names, ''];
   if ([...sel.options].map(o => o.value).join('|') !== want.join('|')) {
-    sel.innerHTML = '<option value="*">All accounts</option>' + names.map(n => `<option>${esc(n)}</option>`).join('') +
-                    '<option value="">App messages</option>';
+    sel.innerHTML = '<option value="*">All Accounts</option>' + names.map(n => `<option>${esc(n)}</option>`).join('') +
+                    '<option value="">App Messages</option>';
     sel.value = want.includes(who) ? who : '*'; who = sel.value;
   }
 }
@@ -2631,18 +2631,18 @@ class GameFrame(ttk.LabelFrame):
     def __init__(self, master, place_id=None, link_code=""):
         super().__init__(master, text="Game", padding=px(8))
         self.mode = tk.StringVar(value="private" if link_code else "public")
-        ttk.Radiobutton(self, text="Public game", variable=self.mode, value="public",
+        ttk.Radiobutton(self, text="Public Game", variable=self.mode, value="public",
                         command=self._sync).grid(row=0, column=0, sticky="w")
-        ttk.Radiobutton(self, text="Private server", variable=self.mode, value="private",
+        ttk.Radiobutton(self, text="Private Server", variable=self.mode, value="private",
                         command=self._sync).grid(row=0, column=1, sticky="w")
 
-        ttk.Label(self, text="Place ID or game link").grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(8), px(0)))
+        ttk.Label(self, text="Place ID or Game Link").grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(8), px(0)))
         self.place = ttk.Entry(self, width=64)
         self.place.grid(row=2, column=0, columnspan=2, sticky="ew")
         if place_id:
             self.place.insert(0, str(place_id))
 
-        self.priv_lbl = ttk.Label(self, text="Private server link (or link code)")
+        self.priv_lbl = ttk.Label(self, text="Private Server Link (or link code)")
         self.priv_lbl.grid(row=3, column=0, columnspan=2, sticky="w", pady=(px(8), px(0)))
         self.priv = ttk.Entry(self, width=64)
         self.priv.grid(row=4, column=0, columnspan=2, sticky="ew")
@@ -2711,21 +2711,21 @@ class AccountDialog(tk.Toplevel):
         row2 = ttk.Frame(body)
         row2.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(px(8), px(0)), pady=(px(4), px(0)))
         self.show = tk.BooleanVar()
-        ttk.Checkbutton(row2, text="Show cookie", variable=self.show,
+        ttk.Checkbutton(row2, text="Show Cookie", variable=self.show,
                         command=lambda: self.cookie.configure(show="" if self.show.get() else "•")).pack(side="left")
-        ttk.Button(row2, text="Check cookie", command=self.check).pack(side="right")
+        ttk.Button(row2, text="Check Cookie", command=self.check).pack(side="right")
 
         self.enabled = tk.BooleanVar(value=acc.get("enabled", True))
         opts = ttk.Frame(body)
         opts.grid(row=3, column=1, columnspan=2, sticky="w", padx=(px(8), px(0)), pady=(px(6), px(0)))
         ttk.Checkbutton(opts, text="Enabled", variable=self.enabled).pack(side="left")
         self.fullscreen = tk.BooleanVar(value=acc.get("fullscreen", False))
-        ttk.Checkbutton(opts, text="Launch maximized (fills the screen)", variable=self.fullscreen).pack(
+        ttk.Checkbutton(opts, text="Launch Maximized (fills the screen)", variable=self.fullscreen).pack(
             side="left", padx=(px(18), 0))
 
         fps = ttk.Frame(body)
         fps.grid(row=4, column=1, columnspan=2, sticky="w", padx=(px(8), px(0)), pady=(px(6), px(0)))
-        ttk.Label(fps, text="FPS cap").pack(side="left")
+        ttk.Label(fps, text="FPS Cap").pack(side="left")
         self.fps = ttk.Spinbox(fps, from_=0, to=1000, increment=5, width=6)
         self.fps.pack(side="left", padx=(px(6), px(6)))
         self.fps.set(acc.get("fps_cap") or "")
@@ -2864,8 +2864,8 @@ class App(tk.Tk):
         self.add_btn = ttk.Button(top, text="＋  Add  ▾", command=self.show_add_menu)
         self.add_btn.pack(side="left")
         self.add_menu = DarkMenu(self)
-        self.add_menu.add_command(label="🍪  Add with cookie", command=self.add)
-        self.add_menu.add_command(label="🌐  Log in with browser", command=self.add_via_browser)
+        self.add_menu.add_command(label="🍪  Add With Cookie", command=self.add)
+        self.add_menu.add_command(label="🌐  Log In With Browser", command=self.add_via_browser)
         gap = (px(6), 0)  # same space between every toolbar item
         for text, cmd in [("✎  Edit", self.edit), ("✕  Remove", self.remove),
                           ("⏻  On / Off", self.toggle), ("🌐  Browser", self.open_browser),
@@ -2891,8 +2891,8 @@ class App(tk.Tk):
         self.stop_btn.pack(side="right", before=self.add_btn)
         self.start_btn = ttk.Button(top, text="▶  Start", command=self.start, style="Accent.TButton")
         self.start_btn.pack(side="right", padx=(0, px(6)), before=self.add_btn)
-        ttk.Button(top, text="☠  Kill all", command=self.kill_all, style="Danger.TButton").pack(
-            side="right", padx=(0, px(6)), before=self.add_btn)
+        self.kill_btn = ttk.Button(top, text="☠  Kill", command=self.kill_selected, style="Danger.TButton")
+        self.kill_btn.pack(side="right", padx=(0, px(6)), before=self.add_btn)
 
         # footer goes in first so it stays visible when the window is small
         foot = tk.Frame(self, bg=BG)
@@ -2967,6 +2967,7 @@ class App(tk.Tk):
         self.tree.bind("<Double-1>", lambda e: self.edit())
         self.tree.bind("<Delete>", lambda e: self.remove())
         self.tree.bind("<Control-a>", lambda e: (self.select_all(), "break")[1])
+        self.tree.bind("<<TreeviewSelect>>", self.update_kill_label, add="+")
         # drag rows to reorder (also Ctrl+Up / Ctrl+Down)
         self.drag = None
         self.tree.bind("<ButtonPress-1>", self.drag_start, add="+")
@@ -3160,7 +3161,7 @@ class App(tk.Tk):
         self.log_search = tk.Entry(sw, bg=FIELD, fg=FG, insertbackground=FG, relief="flat", bd=0,
                                    font=(FONT, 9), width=22)
         self.log_search.pack(side="left", padx=(px(4), px(6)), pady=px(3))
-        hint = tk.Label(sw, text="Search events…", bg=FIELD, fg="#5b6785", font=(FONT, 9))
+        hint = tk.Label(sw, text="Search Events…", bg=FIELD, fg="#5b6785", font=(FONT, 9))
 
         def placeholder(_e=None):
             if self.log_search.get() or self.log_search == self.focus_get():
@@ -3184,10 +3185,10 @@ class App(tk.Tk):
                                                      self.focus_set()))
         self.after(50, placeholder)
 
-        self.log_acc_btn = ttk.Button(tools, text="👤  All accounts  ▾", command=self.pick_log_account,
+        self.log_acc_btn = ttk.Button(tools, text="👤  All Accounts  ▾", command=self.pick_log_account,
                                       style="Card.TButton")
         self.log_acc_btn.pack(side="left", padx=(0, px(8)))
-        self.log_err = tk.Label(tools, text="  Errors only", font=(FONT, 9), bg=CARD, fg=FG,
+        self.log_err = tk.Label(tools, text="  Errors Only", font=(FONT, 9), bg=CARD, fg=FG,
                                 compound="left", image=self.box_off, cursor="hand2")
         self.log_err.pack(side="left", padx=(0, px(8)))
         self.log_err.bind("<Button-1>", lambda e: self.toggle_errors_only())
@@ -3331,16 +3332,16 @@ class App(tk.Tk):
 
     def set_log_account(self, name):
         self.log_account = name
-        label = self.shown_name(name) if name is not None else "All accounts"
+        label = self.shown_name(name) if name is not None else "All Accounts"
         self.log_acc_btn.configure(text=f"👤  {label}  ▾")
         self.render_log()
 
     def pick_log_account(self):
         menu = DarkMenu(self)
-        menu.add_command("All accounts", lambda: self.set_log_account(None))
+        menu.add_command("All Accounts", lambda: self.set_log_account(None))
         for a in self.snapshot_accounts():
             menu.add_command(self.shown_name(a["name"]), lambda n=a["name"]: self.set_log_account(n))
-        menu.add_command("App messages (no account)", lambda: self.set_log_account(""))
+        menu.add_command("App Messages (no account)", lambda: self.set_log_account(""))
         b = self.log_acc_btn
         menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
 
@@ -3373,13 +3374,13 @@ class App(tk.Tk):
         if e is None:
             return
         menu = DarkMenu(self)
-        menu.add_command("📋  Copy message", lambda: self.copy_log_line(event, whole=False))
-        menu.add_command("📄  Copy full line", lambda: self.copy_log_line(event, whole=True))
+        menu.add_command("📋  Copy Message", lambda: self.copy_log_line(event, whole=False))
+        menu.add_command("📄  Copy Full Line", lambda: self.copy_log_line(event, whole=True))
         if e["n"] and self.log_account != e["n"]:
-            menu.add_command(f"👤  Show only {self.shown_name(e['n'])}",
+            menu.add_command(f"👤  Show Only {self.shown_name(e['n'])}",
                              lambda: self.set_log_account(e["n"]))
         if self.log_account is not None:
-            menu.add_command("👥  Show all accounts", lambda: self.set_log_account(None))
+            menu.add_command("👥  Show All Accounts", lambda: self.set_log_account(None))
         menu.tk_popup(event.x_root, event.y_root)
 
     def clear_logs(self, confirm=True, source=None):
@@ -3649,10 +3650,10 @@ class App(tk.Tk):
                 "rec": fmt_dur(day["rec"] / day["ok"], seconds=True) if day["ok"] else "—"})
         return v, per
 
-    STATS_LABELS = [("session", "Current session uptime", "accent"), ("play", "Total playtime today", "cyan"),
-                    ("ok", "Successful rejoins", "good"), ("fail", "Failed rejoins", "bad"),
-                    ("uptime", "Connection uptime", "good"), ("last", "Last disconnect", "warn"),
-                    ("longest", "Longest uninterrupted session", "cyan"), ("rec", "Average recovery time", "accent")]
+    STATS_LABELS = [("session", "Current Session Uptime", "accent"), ("play", "Total Playtime Today", "cyan"),
+                    ("ok", "Successful Rejoins", "good"), ("fail", "Failed Rejoins", "bad"),
+                    ("uptime", "Connection Uptime", "good"), ("last", "Last Disconnect", "warn"),
+                    ("longest", "Longest Uninterrupted Session", "cyan"), ("rec", "Average Recovery Time", "accent")]
 
     def open_stats(self):
         """Statistics window behind the chart button (bottom right, next to the gear)."""
@@ -3942,15 +3943,15 @@ class App(tk.Tk):
             ttk.Label(body, text=hint, foreground=FG_DIM, font=(FONT, 8)).grid(
                 row=r * 2 + 1, column=0, columnspan=2, sticky="w")
 
-        row(0, "⏱  Check every (seconds)", "How often auto-rejoin checks each window.",
+        row(0, "⏱  Check Every (seconds)", "How often auto-rejoin checks each window.",
             self.interval, 5, 300, self.save_interval)
-        row(1, "🚀  Launch gap (seconds)", "Wait between launching one account and the next.",
+        row(1, "🚀  Launch Gap (seconds)", "Wait between launching one account and the next.",
             self.delay, 1, 120, self.save_delay)
         self.keep_logs = tk.IntVar(value=self.cfg["settings"]["log_keep_days"])
-        row(2, "🗂  Keep logs (days)", "Older activity is deleted automatically.",
+        row(2, "🗂  Keep Logs (days)", "Older activity is deleted automatically.",
             self.keep_logs, 1, 90, self.save_keep_logs)
 
-        bub = tk.Label(body, text="  ✨ Bubbly look", font=(FONT, 9), bg=BG, fg=FG, compound="left",
+        bub = tk.Label(body, text="  ✨ Bubbly Look", font=(FONT, 9), bg=BG, fg=FG, compound="left",
                        image=self.box_on if self.bubbly_var.get() else self.box_off, cursor="hand2")
         bub.grid(row=6, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
         ttk.Label(body, text="Rounded buttons and cards. Takes effect after reopening the app.",
@@ -3971,13 +3972,13 @@ class App(tk.Tk):
             self.save_keep_logs()
             win.destroy()
 
-        ttk.Label(body, text="📱  Phone view").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
-        ttk.Button(body, text="Show link", command=self.show_phone_link).grid(
+        ttk.Label(body, text="📱  Phone View").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Button(body, text="Show Link", command=self.show_phone_link).grid(
             row=8, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
         ttk.Label(body, text="Watch and control it from your phone (same Wi-Fi, or anywhere with Tailscale).",
                   foreground=FG_DIM, font=(FONT, 8)).grid(row=9, column=0, columnspan=2, sticky="w")
 
-        ctl = tk.Label(body, text="  🎮 Allow control from phone", font=(FONT, 9), bg=BG, fg=FG,
+        ctl = tk.Label(body, text="  🎮 Allow Control From Phone", font=(FONT, 9), bg=BG, fg=FG,
                        compound="left", cursor="hand2",
                        image=self.box_on if self.cfg["web"].get("control", True) else self.box_off)
         ctl.grid(row=10, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
@@ -4046,6 +4047,55 @@ class App(tk.Tk):
         self.engine.start()
         self.session_started = time.time()
         self.set_running(True)
+
+    def update_kill_label(self, _e=None):
+        """Kill / Kill (2) / Kill all, depending on what's selected."""
+        rows, sel = self.tree.get_children(), self.tree.selection()
+        if not sel:
+            text = "☠  Kill"
+        elif set(sel) == set(rows):
+            text = "☠  Kill All"
+        else:
+            text = f"☠  Kill ({len(sel)})"
+        if self.kill_btn.cget("text") != text:
+            self.kill_btn.configure(text=text)
+
+    def kill_selected(self):
+        """Close the selected accounts' Roblox windows. With every account selected,
+        close every Roblox window (tray processes too), like before."""
+        rows, sel = self.tree.get_children(), list(self.tree.selection())
+        if not sel:
+            messagebox.showinfo(APP_TITLE, "Select the accounts to kill first.\n\n"
+                                           "Select All, then Kill, closes every Roblox window.", parent=self)
+            return
+        if set(sel) == set(rows):
+            self.kill_all()
+            return
+        targets = []
+        for i in sel:
+            a = self.find(i)
+            pid = self.pids.get(i) or self.win_pid.get(i)
+            if a and pid and psutil.pid_exists(pid):
+                targets.append((a, pid))
+        if not targets:
+            self.write_log("None of the selected accounts have a Roblox window open.")
+            return
+        names = ", ".join(self.shown_name(a["name"]) for a, _ in targets)
+        msg = f"Close the Roblox window of {len(targets)} account(s)?\n\n{names}"
+        if self.engine:
+            msg += "\n\nThey'll be disabled too, or auto-rejoin would just open them again."
+        if not messagebox.askyesno(APP_TITLE, msg, parent=self):
+            return
+        if self.engine:
+            on = [a["id"] for a, _ in targets if a["enabled"]]
+            if on:
+                self.toggle_ids(on)
+            for a, _ in targets:
+                self.engine.cmds.put(("close", a["id"]))
+        for a, pid in targets:
+            kill(pid)
+            self.write_log("Killed its Roblox window" + (" (and disabled it)." if self.engine else "."),
+                           a["name"], "warning")
 
     def kill_all(self):
         """Close every Roblox window and background process."""
@@ -4180,7 +4230,7 @@ class App(tk.Tk):
                 stale = False
             if stale:
                 self.write_log("Phone: can't start - Roblox's launch record is broken. "
-                               "Tap Close all first, then Start.", level="warning")
+                               "Tap Close All first, then Start.", level="warning")
                 return
             self.write_log("Start pressed on phone.")
             self.engine = Engine(self)
