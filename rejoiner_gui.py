@@ -1156,6 +1156,11 @@ def is_alive(pid):
         return False
 
 
+KILLED_PIDS = {}   # pid -> when we killed it, so the dots go offline right away
+KILL_WAKE = []     # events to set after a kill (the presence watcher's)
+KILL_GRACE_SEC = 180  # Roblox's presence API keeps saying "in game" for a while after a kill
+
+
 def kill(pid):
     if not pid:
         return
@@ -1163,6 +1168,9 @@ def kill(pid):
         psutil.Process(pid).kill()
     except psutil.Error:
         pass
+    KILLED_PIDS[pid] = time.time()
+    for ev in KILL_WAKE:
+        ev.set()
 
 
 def internet_ok():
@@ -2420,6 +2428,8 @@ class PresenceWatcher(threading.Thread):
         self.last = {}      # account id -> state last posted
         self.uid_pid = {}   # user id -> this PC's window for that account (in game preferred)
         self.last_pid = {}  # account id -> window pid last posted
+        self.killed = {}    # user id -> when its window here was killed
+        KILL_WAKE.append(self.wake)
 
     def run(self):
         while not self.stop_evt.is_set():
@@ -2446,10 +2456,16 @@ class PresenceWatcher(threading.Thread):
 
     def local_windows(self):
         """user id -> True if that account's window on this PC is in a game."""
-        pids = roblox_pids()
+        now = time.time()
+        for pid, t in list(KILLED_PIDS.items()):
+            if now - t > 60:
+                KILLED_PIDS.pop(pid, None)
+        pids = [p for p in roblox_pids() if p not in KILLED_PIDS]  # may linger a moment after kill
         for pid in list(self.windows):
             if pid not in pids:
-                del self.windows[pid]
+                uid = self.windows.pop(pid)["uid"]
+                if pid in KILLED_PIDS and uid is not None:
+                    self.killed[uid] = KILLED_PIDS[pid]
         patterns = self.app.patterns()
         result = {}
         uid_pid = {}
@@ -2489,16 +2505,9 @@ class PresenceWatcher(threading.Thread):
         return result
 
     def scan(self):
-        # runs right when the app opens, then every check: Roblox leaves a tray process
-        # behind on many launches, so they'd pile up again otherwise
-        try:
-            n = clear_roblox_tray()
-            if n:
-                self.app.post("log", f"Cleared {n} leftover Roblox tray process(es) "
-                                     f"from the system tray.", None)
-        except Exception:
-            pass
         local = self.local_windows()
+        now = time.time()
+        later = []  # accounts that need the (slow) presence API: done after the local ones
         for acc in self.app.snapshot_accounts():
             if self.stop_evt.is_set():
                 return
@@ -2506,26 +2515,51 @@ class PresenceWatcher(threading.Thread):
             real = self.names.get(acc["cookie"])
             if real and acc["name"] != real:
                 self.app.post("rename", acc["id"], real)  # always show the Roblox username
+            if uid in local:
+                self.killed.pop(uid, None)  # has a window again
             if uid is None:
-                state = "offline"
+                self.publish(acc, uid, "offline")
             elif local.get(uid):
-                state = "game"
+                self.publish(acc, uid, "game")
+            elif now - self.killed.get(uid, 0) < KILL_GRACE_SEC and uid not in local:
+                self.publish(acc, uid, "offline")  # we just closed it: don't wait for Roblox
+                later.append((acc, uid))           # ...but drop the grace once Roblox agrees
             else:
-                try:
-                    kind = get_presence(acc["cookie"], uid)
-                    state = {1: "online", 2: "game", 3: "online"}.get(kind, "offline")  # Studio counts as online
-                except Exception:
-                    # API down / rate limited: keep the last dot rather than blink it off
-                    state = self.last.get(acc["id"], "online" if uid in local else "offline")
-                if state == "offline" and uid in local:
-                    state = "online"  # window open here but not in a game (yet)
-            if self.last.get(acc["id"]) != state:
-                self.last[acc["id"]] = state
-                self.app.post("presence", acc["id"], state)
-            pid = self.uid_pid.get(uid) if uid is not None else None
-            if self.last_pid.get(acc["id"]) != pid:
-                self.last_pid[acc["id"]] = pid
-                self.app.post("window", acc["id"], pid)
+                later.append((acc, uid))
+        for acc, uid in later:
+            if self.stop_evt.is_set():
+                return
+            try:
+                kind = get_presence(acc["cookie"], uid)
+                state = {1: "online", 2: "game", 3: "online"}.get(kind, "offline")  # Studio counts as online
+            except Exception:
+                # API down / rate limited: keep the last dot rather than blink it off
+                state = self.last.get(acc["id"], "online" if uid in local else "offline")
+            if uid in self.killed:
+                if state == "offline":
+                    self.killed.pop(uid, None)
+                continue  # still in the grace window: stays offline
+            if state == "offline" and uid in local:
+                state = "online"  # window open here but not in a game (yet)
+            self.publish(acc, uid, state)
+        # every check: Roblox leaves a tray process behind on many launches, so they'd
+        # pile up again otherwise
+        try:
+            n = clear_roblox_tray()
+            if n:
+                self.app.post("log", f"Cleared {n} leftover Roblox tray process(es) "
+                                     f"from the system tray.", None)
+        except Exception:
+            pass
+
+    def publish(self, acc, uid, state):
+        if self.last.get(acc["id"]) != state:
+            self.last[acc["id"]] = state
+            self.app.post("presence", acc["id"], state)
+        pid = self.uid_pid.get(uid) if uid is not None else None
+        if self.last_pid.get(acc["id"]) != pid:
+            self.last_pid[acc["id"]] = pid
+            self.app.post("window", acc["id"], pid)
 
 
 def game_windows():
