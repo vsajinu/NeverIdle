@@ -17,10 +17,12 @@ NeverIdle - Roblox multi-account auto rejoiner (Windows desktop app)
 Settings and accounts are saved to config.json next to this file.
 """
 
+import base64
 import collections
 import ctypes
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import queue
@@ -50,7 +52,7 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
 FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -797,6 +799,46 @@ def _card_corners(root, r, line):
 
 
 # ======================================================================= config
+# Cookies are encrypted on disk with Windows DPAPI: only this Windows user on this PC
+# can decrypt them, so a copied config.json (malware, backups, a shared zip) is useless.
+DPAPI_PREFIX = "dpapi:"
+_DPAPI_ENTROPY = b"NeverIdle.ROBLOSECURITY"
+
+
+class _DataBlob(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi(data, protect):
+    buf = ctypes.create_string_buffer(data, len(data))
+    src = _DataBlob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    ent_buf = ctypes.create_string_buffer(_DPAPI_ENTROPY, len(_DPAPI_ENTROPY))
+    ent = _DataBlob(len(_DPAPI_ENTROPY), ctypes.cast(ent_buf, ctypes.POINTER(ctypes.c_char)))
+    out = _DataBlob()
+    crypt32 = ctypes.windll.crypt32
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    # (data in, description, entropy, reserved, prompt, CRYPTPROTECT_UI_FORBIDDEN, data out)
+    if not fn(ctypes.byref(src), None, ctypes.byref(ent), None, None, 0x1, ctypes.byref(out)):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
+
+
+def encrypt_cookie(cookie):
+    if not cookie:
+        return cookie
+    return DPAPI_PREFIX + base64.b64encode(_dpapi(cookie.encode("utf-8"), True)).decode("ascii")
+
+
+def decrypt_cookie(stored):
+    """The plain cookie. Old plain-text entries are returned as they are."""
+    if not stored.startswith(DPAPI_PREFIX):
+        return stored
+    return _dpapi(base64.b64decode(stored[len(DPAPI_PREFIX):]), False).decode("utf-8")
+
+
 def load_config():
     cfg = {}
     if CONFIG_PATH.exists():
@@ -804,10 +846,17 @@ def load_config():
     top_place = cfg.get("place_id")
     top_code = cfg.get("private_server_link_code") or ""
     accounts = []
+    plain_found = locked = False
     for a in cfg.get("accounts", []):
-        cookie = (a.get("cookie") or "").strip()
-        if not cookie or cookie.startswith("PASTE"):
+        stored = (a.get("cookie") or "").strip()
+        if not stored or stored.startswith("PASTE"):
             continue  # skip example placeholders
+        try:
+            cookie = decrypt_cookie(stored).strip()
+        except (OSError, ValueError):
+            locked = True  # encrypted by another Windows user / PC: can't be used here
+            continue
+        plain_found = plain_found or not stored.startswith(DPAPI_PREFIX)
         accounts.append({
             "id": a.get("id") or uuid.uuid4().hex[:8],
             "name": a.get("name") or "account",
@@ -818,7 +867,11 @@ def load_config():
             "fullscreen": bool(a.get("fullscreen", False)),
             "fps_cap": clean_fps(a.get("fps_cap")),
         })
-    return {
+    if locked:  # keep the original before a save drops those accounts
+        backup = CONFIG_PATH.with_name("config.undecryptable.json")
+        if not backup.exists():
+            backup.write_bytes(CONFIG_PATH.read_bytes())
+    result = {
         "settings": {**DEFAULT_SETTINGS, **cfg.get("settings", {})},
         # always keep the built-in patterns; anything extra in config.json is added on top
         "disconnect_patterns": DEFAULT_PATTERNS + [
@@ -830,16 +883,22 @@ def load_config():
         "bubbly": bool(cfg.get("bubbly", True)),
         "onboarded": bool(cfg.get("onboarded", False)),  # the first-run setup wizard was done
         "game_names": dict(cfg.get("game_names", {})),  # place id -> game name (cache)
-        # phone view: on by default, LAN only, locked behind a random key
-        "web": {"enabled": False, "port": 8765, "control": True, **cfg.get("web", {}),
-                "key": cfg.get("web", {}).get("key") or secrets.token_urlsafe(12)},
+        # phone view: off by default, home network / Tailscale only, locked behind a random
+        # key; controlling from the phone has to be turned on separately
+        "web": {"enabled": False, "port": 8765, "control": False, **cfg.get("web", {}),
+                "key": cfg.get("web", {}).get("key") or secrets.token_urlsafe(16)},
     }
+    if plain_found:
+        save_config(result)  # encrypt cookies left in plain text by older versions
+    return result
 
 
 def save_config(cfg):
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    disk = {**cfg, "accounts": [{**a, "cookie": encrypt_cookie(a.get("cookie", ""))}
+                                for a in cfg.get("accounts", [])]}
     tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(disk, indent=2), encoding="utf-8")
     os.replace(tmp, CONFIG_PATH)
 
 
@@ -1783,6 +1842,7 @@ try:
 except OSError:
     BUILD = APP_VERSION
 BOOT = secrets.token_hex(4)  # changes every time the app starts
+TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")  # not "private" to Python, but Tailscale's
 
 
 class WebView:
@@ -1828,7 +1888,7 @@ class WebView:
                  "label": LOG_LEVELS.get(e["lv"], LOG_LEVELS["info"])[0],
                  "name": app.shown_name(e["n"]) or "", "m": e["m"]} for e in new]
         return {"build": BUILD, "boot": BOOT, "reset": fresh, "running": app.engine is not None,
-                "control": app.cfg["web"].get("control", True), "cleared": app.activity.cleared,
+                "control": app.cfg["web"].get("control", False), "cleared": app.activity.cleared,
                 "bar": app.bar.cget("text"), "accounts": accounts,
                 "stats": [{"key": k, "label": label, "color": c, "value": summary[k][0], "sub": summary[k][1]}
                           for k, label, c in app.STATS_LABELS],
@@ -1851,7 +1911,21 @@ class WebView:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def allowed_client(self):
+                """Only this PC, home networks and Tailscale - never the open internet
+                (a port-forward, UPnP or a PC with a public IP would otherwise expose it)."""
+                try:
+                    ip = ipaddress.ip_address(self.client_address[0])
+                except ValueError:
+                    return False
+                if ip.is_loopback or ip.is_private or ip.is_link_local or ip in TAILSCALE_NET:
+                    return True
+                self.send(403, '{"error":"not allowed from this network"}', "application/json")
+                return False
+
             def do_GET(self):
+                if not self.allowed_client():
+                    return
                 u = urlparse(self.path)
                 if u.path == "/":
                     self.send(200, WEB_PAGE.replace("__BUILD__", BUILD), "text/html; charset=utf-8")
@@ -1868,21 +1942,23 @@ class WebView:
                         since = 0
                     try:
                         body = json.dumps(view.state(since, qs.get("boot", [""])[0], qs.get("cleared", [""])[0]))
-                    except Exception as e:  # never kill the page over one bad read
-                        self.send(500, json.dumps({"error": str(e)}), "application/json")
+                    except Exception:  # never kill the page over one bad read (no details: paths)
+                        self.send(500, '{"error":"the app couldn\'t read its state"}', "application/json")
                         return
                     self.send(200, body, "application/json")
                 else:
                     self.send(404, "not found", "text/plain")
 
             def do_POST(self):
+                if not self.allowed_client():
+                    return
                 if urlparse(self.path).path != "/api/cmd":
                     self.send(404, "not found", "text/plain")
                     return
                 if not hmac.compare_digest(self.headers.get("X-Key", ""), view.key):
                     self.send(403, '{"error":"bad key"}', "application/json")
                     return
-                if not view.app.cfg["web"].get("control", True):
+                if not view.app.cfg["web"].get("control", False):
                     self.send(403, '{"error":"Control from phone is turned off in the app."}', "application/json")
                     return
                 try:
@@ -4266,21 +4342,23 @@ class App(tk.Tk):
             win.destroy()
 
         ttk.Label(body, text="📱  Phone View").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
-        ttk.Button(body, text="Show Link", command=self.show_phone_link).grid(
-            row=8, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
+        links = ttk.Frame(body)
+        links.grid(row=8, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
+        ttk.Button(links, text="New Link", command=self.new_phone_link).pack(side="left", padx=(0, px(6)))
+        ttk.Button(links, text="Show Link", command=self.show_phone_link).pack(side="left")
         ttk.Label(body, text="Watch and control it from your phone (same Wi-Fi, or anywhere with Tailscale).",
                   foreground=FG_DIM, font=(FONT, 8)).grid(row=9, column=0, columnspan=2, sticky="w")
 
         ctl = tk.Label(body, text="  🎮 Allow Control From Phone", font=(FONT, 9), bg=BG, fg=FG,
                        compound="left", cursor="hand2",
-                       image=self.box_on if self.cfg["web"].get("control", True) else self.box_off)
+                       image=self.box_on if self.cfg["web"].get("control", False) else self.box_off)
         ctl.grid(row=10, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
         ttk.Label(body, text="Start/stop, rejoin, enable and close accounts from the phone page.",
                   foreground=FG_DIM, font=(FONT, 8)).grid(row=11, column=0, columnspan=2, sticky="w")
 
         def flip_control(_e=None):
             with self.lock:
-                self.cfg["web"]["control"] = not self.cfg["web"].get("control", True)
+                self.cfg["web"]["control"] = not self.cfg["web"].get("control", False)
                 on = self.cfg["web"]["control"]
             ctl.configure(image=self.box_on if on else self.box_off)
             self.persist()
@@ -4590,7 +4668,7 @@ class App(tk.Tk):
     def web_command(self, cmd, acc_id):
         """A button pressed on the phone page. Same result as the desktop button, minus
         any pop-up (nobody may be at the PC to answer it)."""
-        if not self.cfg["web"].get("control", True):
+        if not self.cfg["web"].get("control", False):
             return
         a = self.find(acc_id) if acc_id else None
         name = a["name"] if a else None
@@ -4687,6 +4765,22 @@ class App(tk.Tk):
                 return
         self.phone_link_window(self.web.url(), self.web.tailscale_url())
 
+    def new_phone_link(self):
+        """Replace the phone-view key, so every link handed out before stops working."""
+        parent = self.settings_win if self.settings_win and self.settings_win.winfo_exists() else self
+        if not messagebox.askyesno(APP_TITLE, "Make a new phone link?\n\nThe old link stops working "
+                                              "right away, on every phone that has it.", parent=parent):
+            return
+        key = secrets.token_urlsafe(16)
+        with self.lock:
+            self.cfg["web"]["key"] = key
+        self.persist()
+        if self.web:
+            self.web.key = key  # the running server checks view.key on every request
+        self.write_log("New phone link made - old links no longer work.", level="warning")
+        if self.web:
+            self.phone_link_window(self.web.url(), self.web.tailscale_url())
+
     def phone_link_window(self, url, ts_url):
         """Both phone-view links, each with its own Copy button."""
         parent = self.settings_win if self.settings_win and self.settings_win.winfo_exists() else self
@@ -4732,8 +4826,10 @@ class App(tk.Tk):
                 row=r, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
             r += 1
         ttk.Label(body, text="Anyone with a link who can reach this PC can see account names and "
-                             "the log (never cookies). If it won't load, allow Python through Windows "
-                             "Firewall (for Tailscale, on public networks too).",
+                             "the log (never cookies). Keep the link private; if it leaks, use New Link "
+                             "in Settings. The Wi-Fi link isn't encrypted, so on public Wi-Fi (school, "
+                             "café) use the Tailscale link or turn the phone view off. If it won't load, "
+                             "allow NeverIdle through Windows Firewall on Private networks only.",
                   foreground=FG_DIM, font=(FONT, 8), wraplength=px(460), justify="left").grid(
             row=r, column=0, columnspan=2, sticky="w", pady=(px(12), 0))
         ttk.Button(body, text="Done", command=win.destroy).grid(
