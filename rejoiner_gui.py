@@ -731,7 +731,7 @@ def load_config():
         "bubbly": bool(cfg.get("bubbly", True)),
         "game_names": dict(cfg.get("game_names", {})),  # place id -> game name (cache)
         # phone view: on by default, LAN only, locked behind a random key
-        "web": {"enabled": False, "port": 8765, **cfg.get("web", {}),
+        "web": {"enabled": False, "port": 8765, "control": True, **cfg.get("web", {}),
                 "key": cfg.get("web", {}).get("key") or secrets.token_urlsafe(12)},
     }
 
@@ -1418,6 +1418,19 @@ WEB_PAGE = """<!DOCTYPE html>
   .empty { color:var(--dim); padding:10px 4px; }
   #msg { color:#fff; background:#3a1626; border:1px solid var(--bad); border-radius:12px; padding:8px 10px;
          margin-bottom:8px; display:none; flex:none; font-size:13px; }
+  .ctl { display:none; gap:6px; flex:none; }
+  body.control .ctl { display:flex; }
+  .btn { flex:1; font-family:inherit; font-size:13px; font-weight:700; color:var(--fg); background:var(--field);
+         border:1px solid var(--border); border-radius:12px; padding:9px 4px; white-space:nowrap; }
+  .btn:active { background:var(--select); }
+  .btn:disabled { opacity:.45; }
+  .btn.go { background:#123a2a; border-color:#1f6f4a; color:var(--good); }
+  .btn.halt { background:#3a1626; border-color:var(--bad); color:#fda4c8; }
+  .btn.danger { color:#fda4c8; }
+  .acc.can { cursor:pointer; }
+  .acc.open { background:var(--row); border-radius:12px; }
+  .acts { display:flex; gap:6px; margin:8px 0 2px 18px; }
+  .acts .btn { padding:7px 4px; font-size:12.5px; }
   #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%);
            background:var(--violet); color:#fff; font-weight:700; padding:7px 14px; border-radius:99px;
            opacity:0; transition:opacity .2s; pointer-events:none; }
@@ -1428,6 +1441,11 @@ WEB_PAGE = """<!DOCTYPE html>
 <div class="tabs"><button class="on" data-v="home">Home</button><button data-v="stats">Stats</button></div>
 
 <div class="view on" id="v-home">
+  <div class="ctl">
+    <button class="btn go" id="run">▶ Start</button>
+    <button class="btn" id="rjall">↻ Rejoin all</button>
+    <button class="btn danger" id="clall">✕ Close all</button>
+  </div>
   <div class="card" id="accCard">
     <div class="title">✦ ACCOUNTS <span class="sub" id="cnt"></span></div>
     <div class="scroll" id="accs"><div class="empty">Loading…</div></div>
@@ -1525,21 +1543,34 @@ $('log').onclick = e => {           // tap a line to copy its message
   const l = logs.find(x => String(x.id) === el.dataset.id); if (!l) return;
   copy((l.name ? l.name + ': ' : '') + l.m);
 };
+let toastT;
+function toast(t) {
+  $('toast').textContent = t; $('toast').style.opacity = 1;
+  clearTimeout(toastT); toastT = setTimeout(() => $('toast').style.opacity = 0, 1400);
+}
 function copy(text) {
-  const done = () => { $('toast').style.opacity = 1; setTimeout(() => $('toast').style.opacity = 0, 1200); };
+  const done = () => toast('Copied');
   if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(done); return; }
   const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = 0;
   document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) {} ta.remove();
 }
 
+let control = false, running = false, openAcc = null, accounts = [];
 function renderAccounts(d) {
+  accounts = d.accounts;
+  if (!accounts.some(a => a.id === openAcc)) openAcc = null;
   const inGame = d.accounts.filter(a => a.presence === 'game').length;
-  $('cnt').textContent = `${inGame}/${d.accounts.length} in game`;
+  $('cnt').textContent = `${inGame}/${d.accounts.length} in game` + (control ? ' · tap one for actions' : '');
   $('accs').innerHTML = d.accounts.length ? d.accounts.map(a => `
-    <div class="acc"><div class="top"><span class="dot ${a.presence}"></span>
+    <div class="acc${control ? ' can' : ''}${control && a.id === openAcc ? ' open' : ''}" data-id="${esc(a.id)}">
+      <div class="top"><span class="dot ${a.presence}"></span>
       <span class="n ${a.enabled ? '' : 'off'}">${esc(a.name)}</span><span class="rt">${esc(a.runtime)}</span></div>
       <div class="meta">${esc(a.game)}${a.server ? ' · ' + esc(a.server) : ''}${a.pid ? ' · PID ' + a.pid : ''}</div>
-      <div class="st ${a.tag}">${esc(a.icon)}  ${esc(a.status)}</div></div>`).join('')
+      <div class="st ${a.tag}">${esc(a.icon)}  ${esc(a.status)}</div>` +
+      (control && a.id === openAcc ? `<div class="acts">
+        <button class="btn" data-cmd="rejoin"${a.enabled ? '' : ' disabled'}>↻ Rejoin</button>
+        <button class="btn" data-cmd="toggle">${a.enabled ? '⏸ Disable' : '▶ Enable'}</button>
+        <button class="btn danger" data-cmd="close">✕ Close</button></div>` : '') + `</div>`).join('')
     : '<div class="empty">No accounts.</div>';
   const names = d.accounts.map(a => a.name), sel = $('who');
   const want = ['*', ...names, ''];
@@ -1558,6 +1589,38 @@ function renderStats(d) {
     <span>Last drop <i>${esc(r.last)}</i></span><span>Longest <i>${esc(r.longest)}</i></span><span>Avg recovery <i>${esc(r.rec)}</i></span></div>`).join('');
 }
 
+function renderControls(d) {
+  control = !!d.control; running = d.running;
+  document.body.classList.toggle('control', control);
+  $('run').textContent = running ? '■ Stop' : '▶ Start';
+  $('run').className = 'btn ' + (running ? 'halt' : 'go');
+}
+let busy = false;
+async function send(cmd, id, label) {
+  if (busy) return; busy = true;
+  try {
+    const r = await fetch('/api/cmd', {method: 'POST', headers: {'X-Key': key, 'Content-Type': 'application/json'},
+                                       body: JSON.stringify({cmd, id: id || ''})});
+    const d = await r.json().catch(() => ({}));
+    toast(r.ok ? label : (d.error || "Didn't work"));
+  } catch (e) { toast("Can't reach the PC"); }
+  busy = false; tick();
+}
+const nameOf = id => (accounts.find(a => a.id === id) || {}).name || 'this account';
+$('run').onclick = () => running ? (confirm('Stop auto-rejoin?') && send('stop', '', 'Stopping…')) : send('start', '', 'Starting…');
+$('rjall').onclick = () => confirm('Rejoin every enabled account?') && send('rejoin_all', '', 'Rejoining all…');
+$('clall').onclick = () => confirm('Close ALL Roblox windows?' + (running ? ' Auto-rejoin will be stopped too.' : '')) &&
+                           send('close_all', '', 'Closing all…');
+$('accs').onclick = e => {
+  if (!control) return;
+  const acc = e.target.closest('.acc'); if (!acc) return;
+  const id = acc.dataset.id, b = e.target.closest('button[data-cmd]');
+  if (!b) { openAcc = openAcc === id ? null : id; renderAccounts({accounts}); return; }
+  const cmd = b.dataset.cmd, n = nameOf(id);
+  if (cmd === 'close' && !confirm(`Close ${n}'s Roblox window? It'll be disabled so it stays closed.`)) return;
+  send(cmd, id, {rejoin: 'Rejoining ' + n, toggle: 'Done', close: 'Closing ' + n}[cmd]);
+};
+
 async function tick() {
   try {
     const r = await fetch(`/api/state?since=${since}&boot=${boot}`, {headers: {'X-Key': key}, cache: 'no-store'});
@@ -1569,6 +1632,7 @@ async function tick() {
     $('state').textContent = d.running ? '● LIVE' : '○ Idle';
     $('state').className = 'pill' + (d.running ? ' live' : '');
     $('bartext').textContent = d.bar; $('bar').className = d.running ? 'live' : '';
+    renderControls(d);
     renderAccounts(d);
     renderStats(d);
     if (d.reset) { logs = []; renderLog(true); }
@@ -1596,10 +1660,15 @@ BOOT = secrets.token_hex(4)  # changes every time the app starts
 
 
 class WebView:
-    """Phone view: a live, read-only mirror of the app. It reads the very same data the
-    app's own screens use (account rows, statistics, activity log), so whatever the app
-    shows, the page shows too - and the page reloads itself when the app is updated.
-    Never sends cookies or private server links."""
+    """Phone view: a live mirror of the app. It reads the very same data the app's own
+    screens use (account rows, statistics, activity log), so whatever the app shows, the
+    page shows too - and the page reloads itself when the app is updated. If "Allow control
+    from phone" is on, it can also start/stop auto-rejoin and rejoin, enable/disable or close
+    accounts; the app carries each command out on its own thread, like a button click.
+    Never sends cookies or private server links, and can't change accounts or settings."""
+
+    COMMANDS = {"start", "stop", "rejoin_all", "close_all", "rejoin", "toggle", "close"}
+    NEEDS_ACCOUNT = {"rejoin", "toggle", "close"}
 
     def __init__(self, app, port, key):
         self.app, self.port, self.key = app, port, key
@@ -1618,7 +1687,7 @@ class WebView:
         for a in app.snapshot_accounts():
             status = app.row_status(a)
             accounts.append({
-                "name": app.shown_name(a["name"]), "enabled": a["enabled"],
+                "id": a["id"], "name": app.shown_name(a["name"]), "enabled": a["enabled"],
                 "game": str(app.game_label(a)), "server": app.server_label(a),
                 "status": status, "icon": app.STATUS_ICON[status_tag(status)], "tag": status_tag(status),
                 "runtime": app.runtime_text(a["id"]), "pid": app.pids.get(a["id"]) or None,
@@ -1632,6 +1701,7 @@ class WebView:
                  "label": LOG_LEVELS.get(e["lv"], LOG_LEVELS["info"])[0],
                  "name": app.shown_name(e["n"]) or "", "m": e["m"]} for e in new]
         return {"build": BUILD, "boot": BOOT, "reset": fresh, "running": app.engine is not None,
+                "control": app.cfg["web"].get("control", True),
                 "bar": app.bar.cget("text"), "accounts": accounts,
                 "stats": [{"key": k, "label": label, "color": c, "value": summary[k][0], "sub": summary[k][1]}
                           for k, label, c in app.STATS_LABELS],
@@ -1677,6 +1747,33 @@ class WebView:
                     self.send(200, body, "application/json")
                 else:
                     self.send(404, "not found", "text/plain")
+
+            def do_POST(self):
+                if urlparse(self.path).path != "/api/cmd":
+                    self.send(404, "not found", "text/plain")
+                    return
+                if not hmac.compare_digest(self.headers.get("X-Key", ""), view.key):
+                    self.send(403, '{"error":"bad key"}', "application/json")
+                    return
+                if not view.app.cfg["web"].get("control", True):
+                    self.send(403, '{"error":"Control from phone is turned off in the app."}', "application/json")
+                    return
+                try:
+                    n = min(int(self.headers.get("Content-Length", "0")), 4096)
+                    req = json.loads(self.rfile.read(n) or b"{}")
+                    cmd, acc_id = str(req.get("cmd", "")), str(req.get("id", ""))
+                except (ValueError, TypeError, AttributeError):
+                    self.send(400, '{"error":"bad request"}', "application/json")
+                    return
+                if cmd not in view.COMMANDS:
+                    self.send(400, '{"error":"unknown command"}', "application/json")
+                    return
+                if cmd in view.NEEDS_ACCOUNT and not any(
+                        a["id"] == acc_id for a in view.app.snapshot_accounts()):
+                    self.send(404, '{"error":"no such account"}', "application/json")
+                    return
+                view.app.post("web_cmd", cmd, acc_id)  # done on the app's own thread
+                self.send(200, '{"ok":true}', "application/json")
 
         self.server = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
         self.server.daemon_threads = True
@@ -2962,6 +3059,8 @@ class App(tk.Tk):
                         self.in_game_since.pop(acc_id, None)  # that stretch is over
                     elif kind == "fail":
                         self.stat_store.failed(acc_id)
+                elif ev[0] == "web_cmd":
+                    self.web_command(ev[1], ev[2])
                 elif ev[0] == "window":
                     _, acc_id, pid = ev
                     self.win_pid[acc_id] = pid
@@ -3627,7 +3726,12 @@ class App(tk.Tk):
                 self.tree.item(acc_id, values=self.row_values(a), tags=self.row_tags(a, i))
 
     def select_all(self):
-        self.tree.selection_set(self.tree.get_children())
+        """Select every account; if they're all selected already, deselect them all."""
+        rows = self.tree.get_children()
+        if rows and set(self.tree.selection()) == set(rows):
+            self.tree.selection_remove(rows)
+        else:
+            self.tree.selection_set(rows)
         self.tree.focus_set()
 
     def selected(self, need_one=False):
@@ -3751,8 +3855,10 @@ class App(tk.Tk):
 
     def toggle(self):
         sel = self.selected()
-        if not sel:
-            return
+        if sel:
+            self.toggle_ids(sel)
+
+    def toggle_ids(self, sel):
         with self.lock:
             for i in sel:
                 a = self.find(i)
@@ -3817,10 +3923,26 @@ class App(tk.Tk):
         ttk.Label(body, text="📱  Phone view").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
         ttk.Button(body, text="Show link", command=self.show_phone_link).grid(
             row=8, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
-        ttk.Label(body, text="Watch the log from your phone (same Wi-Fi, or anywhere with Tailscale).",
+        ttk.Label(body, text="Watch and control it from your phone (same Wi-Fi, or anywhere with Tailscale).",
                   foreground=FG_DIM, font=(FONT, 8)).grid(row=9, column=0, columnspan=2, sticky="w")
 
-        ttk.Button(body, text="Done", command=close).grid(row=10, column=0, columnspan=2,
+        ctl = tk.Label(body, text="  🎮 Allow control from phone", font=(FONT, 9), bg=BG, fg=FG,
+                       compound="left", cursor="hand2",
+                       image=self.box_on if self.cfg["web"].get("control", True) else self.box_off)
+        ctl.grid(row=10, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
+        ttk.Label(body, text="Start/stop, rejoin, enable and close accounts from the phone page.",
+                  foreground=FG_DIM, font=(FONT, 8)).grid(row=11, column=0, columnspan=2, sticky="w")
+
+        def flip_control(_e=None):
+            with self.lock:
+                self.cfg["web"]["control"] = not self.cfg["web"].get("control", True)
+                on = self.cfg["web"]["control"]
+            ctl.configure(image=self.box_on if on else self.box_off)
+            self.persist()
+
+        ctl.bind("<Button-1>", flip_control)
+
+        ttk.Button(body, text="Done", command=close).grid(row=12, column=0, columnspan=2,
                                                           sticky="e", pady=(px(16), 0))
         win.protocol("WM_DELETE_WINDOW", close)
         win.bind("<Escape>", lambda e: close())
@@ -3889,6 +4011,10 @@ class App(tk.Tk):
             msg += "\n\nAuto-rejoin will be stopped too, or it would just open them again."
         if not messagebox.askyesno(APP_TITLE, msg, parent=self):
             return
+        self.close_all_now(procs)
+
+    def close_all_now(self, procs=None):
+        procs = _roblox_procs() if procs is None else procs
         if self.engine:
             self.stop()
         for p in procs:
@@ -3944,8 +4070,10 @@ class App(tk.Tk):
 
     def rejoin_selected(self):
         sel = self.selected()
-        if not sel:
-            return
+        if sel:
+            self.rejoin_ids(sel)
+
+    def rejoin_ids(self, sel):
         if self.engine:  # auto-rejoin is on: let it do it, so it keeps watching them
             for i in sel:
                 self.engine.cmds.put(("rejoin", i))
@@ -3977,6 +4105,73 @@ class App(tk.Tk):
 
         self.oneshot = threading.Thread(target=worker, daemon=True)
         self.oneshot.start()
+
+    # ---------------------------------------------------------- phone control
+    def web_command(self, cmd, acc_id):
+        """A button pressed on the phone page. Same result as the desktop button, minus
+        any pop-up (nobody may be at the PC to answer it)."""
+        if not self.cfg["web"].get("control", True):
+            return
+        a = self.find(acc_id) if acc_id else None
+        name = a["name"] if a else None
+        if cmd == "start":
+            if self.engine:
+                return
+            if not any(x["enabled"] for x in self.snapshot_accounts()):
+                self.write_log("Phone: can't start - no enabled accounts.", level="warning")
+                return
+            if getattr(self, "oneshot", None) and self.oneshot.is_alive():
+                self.write_log("Phone: can't start yet - still launching the last batch.", level="warning")
+                return
+            try:
+                stale = stale_tray_record()
+            except Exception:
+                stale = False
+            if stale:
+                self.write_log("Phone: can't start - Roblox's launch record is broken. "
+                               "Tap Close all first, then Start.", level="warning")
+                return
+            self.write_log("Start pressed on phone.")
+            self.engine = Engine(self)
+            self.engine.start()
+            self.session_started = time.time()
+            self.set_running(True)
+        elif cmd == "stop":
+            if self.engine:
+                self.write_log("Stop pressed on phone.")
+                self.stop()
+        elif cmd == "rejoin_all":
+            ids = [x["id"] for x in self.snapshot_accounts() if x["enabled"]]
+            if ids:
+                self.write_log("Rejoin all pressed on phone.")
+                self.rejoin_ids(ids)
+        elif cmd == "close_all":
+            self.write_log("Close all pressed on phone.", level="warning")
+            if _roblox_procs() or self.engine:
+                self.close_all_now()
+            else:
+                self.write_log("No Roblox windows are open.")
+        elif not a:
+            return
+        elif cmd == "rejoin":
+            if not a["enabled"]:
+                self.write_log("Phone: it's disabled - turn it on first.", name, "warning")
+                return
+            self.write_log("Rejoin requested from phone.", name)
+            self.rejoin_ids([acc_id])
+        elif cmd == "toggle":
+            self.write_log(("Disabled" if a["enabled"] else "Enabled") + " from phone.", name)
+            self.toggle_ids([acc_id])
+        elif cmd == "close":
+            # disable it too, or auto-rejoin would just open it again
+            if a["enabled"]:
+                self.toggle_ids([acc_id])
+            pid = self.pids.get(acc_id) or self.win_pid.get(acc_id)
+            if self.engine:
+                self.engine.cmds.put(("close", acc_id))
+            if pid:
+                kill(pid)
+            self.write_log("Closed from phone (and disabled, so it stays closed).", name, "warning")
 
     # ------------------------------------------------------------- phone view
     def start_web(self):
