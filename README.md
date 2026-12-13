@@ -2,6 +2,8 @@
 
 A small Windows app that runs several Roblox accounts at once and keeps them in game.
 
+![The app with 10 accounts, 6 of them in game (usernames hidden)](docs/screenshot.png)
+
 > Not affiliated with or endorsed by Roblox Corporation. Running multiple accounts and
 > automating joins may break Roblox's Terms of Use. Use it at your own risk.
 
