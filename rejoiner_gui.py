@@ -431,6 +431,7 @@ class ActivityLog:
     def __init__(self, keep_days):
         self.entries = []
         self.next_id = 1
+        self.cleared = 0  # bumped by clear(), so the phone page knows to start over
         self.cleanup(keep_days)
         files = sorted(ACTIVITY_DIR.glob("*.jsonl")) if ACTIVITY_DIR.exists() else []
         for f in files:
@@ -460,6 +461,17 @@ class ActivityLog:
         except OSError:
             pass
         return e
+
+    def clear(self):
+        """Forget every event: in memory and the saved day files."""
+        self.entries = []
+        self.cleared += 1
+        if ACTIVITY_DIR.exists():
+            for f in ACTIVITY_DIR.glob("*.jsonl"):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
 
     def trimmed(self):
         """True (and trimmed) when there are too many entries in memory."""
@@ -513,9 +525,13 @@ def apply_theme(root):
     s.configure("Danger.TButton", background="#3a1626", bordercolor=PINK,
                 lightcolor="#3a1626", darkcolor="#3a1626", focuscolor="#3a1626",
                 font=(FONT, 9, "bold"), padding=(px(14), px(2)))
-    s.map("Danger.TButton", background=[("disabled", BTN), ("pressed", PINK), ("active", "#5a1e3a")],
-          lightcolor=[("active", "#5a1e3a")], darkcolor=[("active", "#5a1e3a")],
-          bordercolor=[("disabled", BORDER)], foreground=[("disabled", FG_DIM)])
+    for name in ("Danger.TButton", "CardDanger.TButton"):  # CardDanger: same, sitting on a panel
+        s.configure(name, background="#3a1626", bordercolor=PINK,
+                    lightcolor="#3a1626", darkcolor="#3a1626", focuscolor="#3a1626",
+                    font=(FONT, 9, "bold"), padding=(px(14), px(2)))
+        s.map(name, background=[("disabled", BTN), ("pressed", PINK), ("active", "#5a1e3a")],
+              lightcolor=[("active", "#5a1e3a")], darkcolor=[("active", "#5a1e3a")],
+              bordercolor=[("disabled", BORDER)], foreground=[("disabled", FG_DIM)])
     s.configure("Card.TFrame", background=CARD)
     s.configure("Card.TLabel", background=CARD, foreground=FG)
     s.configure("CardDim.TLabel", background=CARD, foreground=FG_DIM, font=(FONT, 9))
@@ -595,6 +611,7 @@ def apply_bubbly(root):
     pill("Card.TButton", BTN, BTN_HOVER, SELECT, BORDER, ACCENT, CARD, BORDER, outside=CARD)  # on a panel
     pill("Accent.TButton", ACCENT, ACCENT_HOVER, PINK, ACCENT_HOVER, "#c4b5fd", BTN, BORDER)
     pill("Danger.TButton", "#3a1626", "#5a1e3a", PINK, PINK, "#f9a8d4", BTN, BORDER)
+    pill("CardDanger.TButton", "#3a1626", "#5a1e3a", PINK, PINK, "#f9a8d4", BTN, BORDER, outside=CARD)
     s.configure("Accent.TButton", padding=(px(14), px(4)))
     s.configure("Danger.TButton", padding=(px(14), px(4)))
     # comfier list
@@ -1420,6 +1437,9 @@ WEB_PAGE = """<!DOCTYPE html>
          margin-bottom:8px; display:none; flex:none; font-size:13px; }
   .ctl { display:none; gap:6px; flex:none; }
   body.control .ctl { display:flex; }
+  .ctlonly { display:none; } body.control .ctlonly { display:inline-block; }
+  #clr { color:#fff; background:#3a1626; border-color:var(--bad); }
+  #clr:active { background:var(--bad); }
   .btn { flex:1; font-family:inherit; font-size:13px; font-weight:700; color:var(--fg); background:var(--field);
          border:1px solid var(--border); border-radius:12px; padding:9px 4px; white-space:nowrap; }
   .btn:active { background:var(--select); }
@@ -1456,6 +1476,7 @@ WEB_PAGE = """<!DOCTYPE html>
       <input id="q" type="search" placeholder="Search events…" autocomplete="off">
       <select id="who"><option value="*">All accounts</option></select>
       <button class="chip" id="err">Errors only</button>
+      <button class="chip ctlonly" id="clr">🗑 Clear</button>
     </div>
     <div class="scroll" id="log"><div class="empty">No activity yet.</div></div>
   </div>
@@ -1478,7 +1499,7 @@ if (q.get('key')) { localStorage.rejoinKey = q.get('key'); history.replaceState(
 const key = localStorage.rejoinKey || '';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let since = 0, boot = '', failed = 0, logs = [], query = '', who = '*', errOnly = false;
+let since = 0, boot = '', cleared = '', failed = 0, logs = [], query = '', who = '*', errOnly = false;
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
@@ -1611,6 +1632,8 @@ $('run').onclick = () => running ? (confirm('Stop auto-rejoin?') && send('stop',
 $('rjall').onclick = () => confirm('Rejoin every enabled account?') && send('rejoin_all', '', 'Rejoining all…');
 $('clall').onclick = () => confirm('Close ALL Roblox windows?' + (running ? ' Auto-rejoin will be stopped too.' : '')) &&
                            send('close_all', '', 'Closing all…');
+$('clr').onclick = () => confirm('Clear all activity logs? This deletes the saved history on the PC too.') &&
+                         send('clear_logs', '', 'Logs cleared');
 $('accs').onclick = e => {
   if (!control) return;
   const acc = e.target.closest('.acc'); if (!acc) return;
@@ -1623,7 +1646,7 @@ $('accs').onclick = e => {
 
 async function tick() {
   try {
-    const r = await fetch(`/api/state?since=${since}&boot=${boot}`, {headers: {'X-Key': key}, cache: 'no-store'});
+    const r = await fetch(`/api/state?since=${since}&boot=${boot}&cleared=${cleared}`, {headers: {'X-Key': key}, cache: 'no-store'});
     if (r.status === 403) { showMsg('Wrong or missing key. Open the full link from the app (⚙ Settings → Phone view).'); return; }
     if (!r.ok) throw new Error('bad response');
     const d = await r.json();
@@ -1637,7 +1660,7 @@ async function tick() {
     renderStats(d);
     if (d.reset) { logs = []; renderLog(true); }
     addLogs(d.logs);
-    since = d.last; boot = d.boot;
+    since = d.last; boot = d.boot; cleared = String(d.cleared);
   } catch (e) {
     if (++failed >= 2) showMsg("Can't reach the PC. Is the app open, and is your phone on the same Wi-Fi or on Tailscale?");
   }
@@ -1667,7 +1690,7 @@ class WebView:
     accounts; the app carries each command out on its own thread, like a button click.
     Never sends cookies or private server links, and can't change accounts or settings."""
 
-    COMMANDS = {"start", "stop", "rejoin_all", "close_all", "rejoin", "toggle", "close"}
+    COMMANDS = {"start", "stop", "rejoin_all", "close_all", "clear_logs", "rejoin", "toggle", "close"}
     NEEDS_ACCOUNT = {"rejoin", "toggle", "close"}
 
     def __init__(self, app, port, key):
@@ -1681,7 +1704,7 @@ class WebView:
         ip = tailscale_ip()
         return self.url(ip) if ip else None
 
-    def state(self, since, boot):
+    def state(self, since, boot, cleared=""):
         app = self.app
         accounts = []
         for a in app.snapshot_accounts():
@@ -1694,14 +1717,15 @@ class WebView:
                 "presence": app.presence.get(a["id"], "offline")})
         summary, per_account = app.stats_summary()
         entries = list(app.activity.entries)
-        fresh = boot != BOOT  # first load, or the app restarted: send the recent history
+        # first load, the app restarted or the log was cleared: send the recent history again
+        fresh = boot != BOOT or cleared != str(app.activity.cleared)
         new = entries[-300:] if fresh else [e for e in entries if e["id"] > since]
         logs = [{"id": e["id"], "t": e["t"], "day": time.strftime("%A %d %B", time.localtime(e["t"])),
                  "time": time.strftime("%H:%M:%S", time.localtime(e["t"])), "lv": e["lv"],
                  "label": LOG_LEVELS.get(e["lv"], LOG_LEVELS["info"])[0],
                  "name": app.shown_name(e["n"]) or "", "m": e["m"]} for e in new]
         return {"build": BUILD, "boot": BOOT, "reset": fresh, "running": app.engine is not None,
-                "control": app.cfg["web"].get("control", True),
+                "control": app.cfg["web"].get("control", True), "cleared": app.activity.cleared,
                 "bar": app.bar.cget("text"), "accounts": accounts,
                 "stats": [{"key": k, "label": label, "color": c, "value": summary[k][0], "sub": summary[k][1]}
                           for k, label, c in app.STATS_LABELS],
@@ -1740,7 +1764,7 @@ class WebView:
                     except ValueError:
                         since = 0
                     try:
-                        body = json.dumps(view.state(since, qs.get("boot", [""])[0]))
+                        body = json.dumps(view.state(since, qs.get("boot", [""])[0], qs.get("cleared", [""])[0]))
                     except Exception as e:  # never kill the page over one bad read
                         self.send(500, json.dumps({"error": str(e)}), "application/json")
                         return
@@ -3153,6 +3177,8 @@ class App(tk.Tk):
         self.log_err.pack(side="left", padx=(0, px(8)))
         self.log_err.bind("<Button-1>", lambda e: self.toggle_errors_only())
         ttk.Button(tools, text="⤓  Export", command=self.export_logs, style="Card.TButton").pack(side="left")
+        ttk.Button(tools, text="🗑  Clear", command=self.clear_logs, style="CardDanger.TButton").pack(
+            side="left", padx=(px(8), 0))
 
         wrap = self.log_wrap = tk.Frame(card, bg=CARD)
         wrap.pack(fill="x", padx=px(2), pady=(px(0), px(6)))
@@ -3340,6 +3366,16 @@ class App(tk.Tk):
         if self.log_account is not None:
             menu.add_command("👥  Show all accounts", lambda: self.set_log_account(None))
         menu.tk_popup(event.x_root, event.y_root)
+
+    def clear_logs(self, confirm=True, source=None):
+        """Delete every activity event (the saved history too)."""
+        if confirm and not messagebox.askyesno(
+                APP_TITLE, "Clear all activity logs?\n\nThis deletes the saved history too - "
+                           "export it first if you want to keep it.", parent=self):
+            return
+        self.activity.clear()
+        self.render_log()
+        self.write_log("Activity log cleared" + (f" from {source}." if source else "."))
 
     def export_logs(self):
         """Save what the log shows now (filters apply) with usernames, links, IDs and
@@ -4145,6 +4181,8 @@ class App(tk.Tk):
             if ids:
                 self.write_log("Rejoin all pressed on phone.")
                 self.rejoin_ids(ids)
+        elif cmd == "clear_logs":
+            self.clear_logs(confirm=False, source="phone")
         elif cmd == "close_all":
             self.write_log("Close all pressed on phone.", level="warning")
             if _roblox_procs() or self.engine:
