@@ -9,7 +9,7 @@ Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox
 
 ## Download
 
-To download, click on [releases](https://github.com/vsajinu/NeverIdle/releases) and download the latest rar (usually at the top), once it's downloaded extract it onto a folder on your desktop somewhere and then run it.
+To download, click on [releases](https://github.com/vsajinu/NeverIdle/releases) and download the latest zip (usually at the top), once it's downloaded extract it onto a folder on your desktop somewhere and then run it.
 
 ## Getting started
 
@@ -26,10 +26,12 @@ Drag accounts to reorder them. The top one launches first.
 ## Your accounts are stored on your PC
 
 Accounts and settings are saved in **`%LOCALAPPDATA%\NeverIdle\config.json`**, together with your
-statistics, activity history and browser profiles. It contains each account's `.ROBLOSECURITY` cookie **in plain text**.
-That cookie works like a password.
+statistics, activity history and browser profiles. Each account's `.ROBLOSECURITY` cookie works like a password,
+so since version 1.0.3 it's **encrypted** with Windows' own data protection (DPAPI): only your Windows user on this
+PC can read it. Older configs are encrypted automatically the first time 1.0.3 opens.
 
-- **Never share `config.json`**, and never upload it anywhere. - Anyone with that file can log into your accounts.
+- **Still don't share `config.json`** or upload it anywhere. Encryption stops a copied file from working elsewhere, but not malware running on your own PC.
+- **Moving to a new PC or Windows user?** The encrypted cookies won't open there. Log those accounts in again (your original file is kept as `config.undecryptable.json`).
 - **Don't press "Log Out"** in a browser window this app opened. That signs the account out everywhere, including in this app.
 
 The app only talks to Roblox's own websites. Cookies are never sent anywhere else, and the phone view never shows them.
@@ -65,7 +67,7 @@ See [BUILDING.md](BUILDING.md).
 | Activity Log | Every event with its level (SUCCESS, INFO, WARNING, ERROR, RETRY). Search, filter by account, show errors only, export a sanitized copy (usernames and private details removed) or clear it | The **Activity** panel at the bottom |
 | Tray Cleanup | Closes Roblox's leftover background tray processes, but never the one Roblox still needs | Automatic |
 | Statistics | Session uptime, playtime today, successful and failed rejoins, connection uptime, longest session and average recovery time, overall and per account. Kept for 30 days | The **chart button**, bottom right |
-| Phone View | See statuses and the log on your phone, and start, stop, rejoin, enable or close accounts. Works on the same Wi-Fi, or anywhere with [Tailscale](https://tailscale.com/) | **⚙ Settings → Phone View** (off by default) |
+| Phone View | See statuses and the log on your phone through a private link. Works on the same Wi-Fi, or anywhere with [Tailscale](https://tailscale.com/); never reachable from the open internet. Controlling the app (start, stop, rejoin, enable or close accounts) is a separate opt-in. **New Link** makes old links stop working. The Wi-Fi link isn't encrypted, so on public Wi-Fi use the Tailscale link | **⚙ Settings → Phone View** (off by default) and **Allow Control From Phone** |
 | Start With Windows | Opens NeverIdle when you sign in, and can start rejoining on its own, so it runs unattended after a restart | **⚙ Settings → Start With Windows** and **Start Rejoining When NeverIdle Opens** |
 | Setup Wizard | Walks you through adding accounts and picking startup options on first launch | Run it again from **⚙ Settings** |
 | Update Notifications | An **Update** button appears when a new version is released | Bottom right of the app |
