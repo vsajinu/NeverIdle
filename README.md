@@ -35,7 +35,7 @@ Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox
 
 ## Download
 
-To download, click on [releases](https://github.com/vsajinu/NeverIdle/releases) and download the latest zip (usually at the top), once it's downloaded extract it onto a folder on your desktop somewhere and then run it.
+To download, click on [releases](https://github.com/vsajinu/NeverIdle/releases) and download the latest rar (usually at the top), once it's downloaded extract it onto a folder on your desktop somewhere and then run it.
 
 ## Getting started
 
