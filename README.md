@@ -33,17 +33,9 @@ Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox
 - **Update notifications:** when a new version is released, an **Update** button appears in the bottom right.
 - **Optional phone view** shows statuses and the log on your phone, and can start/stop auto-rejoin and rejoin, enable or close accounts: on the same Wi-Fi, or from anywhere with [Tailscale](https://tailscale.com/) installed on both the PC and the phone. It's off by default; turn it on in **⚙ Settings**.
 
-## Install
+## Download
 
-1. Download **`NeverIdle-Setup-<version>.zip`** from the [latest release](https://github.com/vsajinu/NeverIdle/releases/latest).
-2. Unzip it (right-click → **Extract All**) and run **`NeverIdle-Setup-<version>.exe`**. It installs for your Windows user only (no admin prompt) and adds NeverIdle to the Start menu.
-   Windows SmartScreen may say it "protected your PC" because the installer isn't code-signed:
-   click **More info → Run anyway**.
-3. NeverIdle opens with a short setup wizard.
-
-To uninstall, use **Settings → Apps** in Windows. It asks whether to keep your accounts and history.
-
-Google Chrome (or Microsoft Edge) is needed for the **Browser** and **Log In With Browser** features.
+To download, click on [releases](https://github.com/vsajinu/NeverIdle/releases) and download the latest zip (usually at the top), once it's downloaded extract it onto a folder on your desktop somewhere and then run it.
 
 ## Getting started
 
