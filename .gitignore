@@ -1,0 +1,17 @@
+# Your accounts, cookies and phone-view key live here. NEVER commit it:
+# a .ROBLOSECURITY cookie is as good as the account's password.
+config.json
+config*.json
+
+# local backups / Python cache
+*.before-*.py
+*.bak
+__pycache__/
+*.pyc
+
+# editor / OS clutter
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.lnk

@@ -1,0 +1,2762 @@
+"""
+Roblox Auto Rejoiner (Windows) - desktop app
+
+- Add accounts by cookie, give each one its own game:
+    * public game (place ID or game link), or
+    * private server (paste the private server link or share link)
+- Start: launches every enabled account, one at a time
+- Every 30 seconds (adjustable) checks each window and rejoins that account if:
+    * the window crashed or closed
+    * the log shows a disconnect, kick, server shutdown or any Roblox error code
+    * the window has been frozen ("Not Responding") for two checks in a row
+    * the client is sitting in the Roblox app (home page) instead of a game,
+      or never got into the game after launching
+- If the internet is down, waits for it to come back before rejoining
+- Lets several Roblox windows run at once (open this app BEFORE Roblox)
+
+Settings and accounts are saved to config.json next to this file.
+"""
+
+import collections
+import ctypes
+import hmac
+import json
+import os
+import queue
+import random
+import re
+import secrets
+import socket
+import struct
+import sys
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, urlparse
+
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+try:
+    import psutil
+    import requests
+except ImportError:
+    root = tk.Tk()
+    root.withdraw()
+    messagebox.showerror("Missing packages", "Run this first:\n\npip install requests psutil")
+    sys.exit(1)
+
+APP_TITLE = "Roblox Auto Rejoiner"
+HERE = Path(__file__).resolve().parent
+CONFIG_PATH = HERE / "config.json"
+LOG_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "logs"
+PROC_NAME = "robloxplayerbeta.exe"
+HEARTBEAT_SEC = 10 * 60  # how often the log says "all good"
+AUTH_URL = "https://auth.roblox.com/v1/authentication-ticket"
+USER_URL = "https://users.roblox.com/v1/users/authenticated"
+SHARE_URL = "https://apis.roblox.com/sharelinks/v1/resolve-link"
+PLACE_LAUNCHER = "https://assetgame.roblox.com/game/PlaceLauncher.ashx"
+PRESENCE_URL = "https://presence.roblox.com/v1/presence/users"
+PRESENCE_EVERY_SEC = 20  # how often the in-game dots refresh
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+
+DEFAULT_SETTINGS = {
+    "check_interval_sec": 30,
+    "seconds_between_launches": 1,
+    "launch_timeout_sec": 90,
+    "min_seconds_between_rejoins": 20,
+    "join_timeout_sec": 150,  # launched but never got into a game -> rejoin
+}
+# The client logs "setStage: (stage:X)". UGCGame = in a game; LuaApp = sitting in the
+# Roblox app (home page / For you / Charts) instead of a game.
+STAGE_RE = re.compile(r"setStage: \(stage:(\w+)\)")
+IN_GAME_RE = re.compile(r"! Joining game|stage:UGCGame")
+APP_HOME_STAGES = {"LuaApp", "InitializedLuaApp"}
+USERID_RE = re.compile(r"\buserid:(\d+)", re.IGNORECASE)
+
+
+def last_userid(text):
+    """The account a log is logged in as now. Use the LAST one: a tray process that
+    Roblox handed a game to logs your main Roblox account first, then the alt."""
+    found = USERID_RE.findall(text)
+    return int(found[-1]) if found else None
+# Anything in the Roblox log that means "you're not in the game anymore".
+DEFAULT_PATTERNS = [
+    r"Lost connection with reason",          # internet drop / server lost (277, 17...)
+    r"Sending disconnect with reason",
+    r"Disconnection Notification",
+    r"Server Kick Message",                  # kicked (267)
+    r"You (were|have been) kicked",
+    r"Error Code: ?\d{3}",                   # any 3-digit Roblox error code
+    r"server (has )?shut ?down",             # server shutdown (288)
+    r"Failed to connect to the Game",        # 279
+    r"Connection attempt failed",
+    r"ConnectionLost|Connection lost",
+    r"ID ?= ?(17|26[4-9]|27[0-9]|28[0-9]|5[0-9]{2}|7[0-9]{2})\b",
+]
+HUNG_CHECKS_BEFORE_REJOIN = 2  # frozen this many checks in a row -> rejoin
+
+# ======================================================================== theme
+BG = "#0a1222"        # main background
+FIELD = "#121c31"     # entries, list, log
+BTN = "#1a2640"       # buttons
+BTN_HOVER = "#24345a"
+BORDER = "#2a3a5c"
+FG = "#ffffff"
+FG_DIM = "#9aa6bf"    # hint text
+SELECT = "#3b2a6e"
+CARD = "#0f1930"      # panels
+ROW_ALT = "#16213b"   # striped rows
+ACCENT = "#8b5cf6"    # violet
+ACCENT_HOVER = "#a78bfa"
+PINK = "#ec4899"
+CYAN = "#22d3ee"
+GREEN = "#34d399"
+YELLOW = "#fbbf24"
+RED = "#f87171"
+FONT = "Segoe UI"
+GRADIENT = (ACCENT, PINK, CYAN)
+
+
+def _mix(c1, c2, t):
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def gradient_color(t, stops=GRADIENT):
+    """Color at position t (0..1) along a multi-stop gradient."""
+    t = max(0.0, min(1.0, t))
+    seg = t * (len(stops) - 1)
+    i = min(int(seg), len(stops) - 2)
+    return _mix(stops[i], stops[i + 1], seg - i)
+
+
+def draw_gradient(canvas, width, height, tag="grad"):
+    canvas.delete(tag)
+    for x in range(0, max(width, 1), px(2)):
+        canvas.create_line(x, 0, x, height, width=px(2), fill=gradient_color(x / max(width, 1)), tags=tag)
+    canvas.tag_lower(tag)
+
+
+SCALE = 1.0  # screen DPI / 96, set once the window exists
+
+
+def px(n):
+    """Scale a pixel size for the screen's DPI (so it's the same size on 4K)."""
+    return max(1, round(n * SCALE)) if n else 0
+
+
+def enable_dpi_awareness():
+    """Tell Windows we draw at the real screen resolution, so it doesn't stretch
+    (and blur) the window on high-DPI / 4K monitors."""
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # system DPI aware
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def dark_titlebar(win):
+    """Ask Windows 10/11 to draw this window's title bar dark."""
+    try:
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        on = ctypes.c_int(1)
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new id, then old one)
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attr, ctypes.byref(on), ctypes.sizeof(on)) == 0:
+                break
+    except Exception:
+        pass
+
+
+def status_tag(text):
+    """Color group for an account's status text."""
+    t = (text or "").lower()
+    if t.startswith("running"):
+        return "good"
+    if any(k in t for k in ("expired", "failed", "never", "no game", "retrying")):
+        return "bad"
+    if any(k in t for k in ("launching", "waiting", "not responding")):
+        return "warn"
+    return "idle"
+
+
+def log_tag(text):
+    t = text.lower()
+    if any(k in t for k in ("all good", "joined", "already in game", "internet is back", "ready", "started")):
+        return "good"
+    if any(k in t for k in ("expired", "failed", "couldn't", "warning", "no internet")):
+        return "bad"
+    if any(k in t for k in ("rejoin", "closed", "disconnect", "frozen", "stopp")):
+        return "warn"
+    return ""
+
+
+def apply_theme(root):
+    global SCALE
+    SCALE = root.winfo_fpixels("1i") / 96
+    root.tk.call("tk", "scaling", SCALE * 96 / 72)  # fonts in points follow the DPI
+    root.configure(bg=BG)
+    dark_titlebar(root)
+    root.option_add("*Toplevel.background", BG)
+    s = ttk.Style(root)
+    s.theme_use("clam")
+    s.configure(".", background=BG, foreground=FG, fieldbackground=FIELD,
+                bordercolor=BORDER, lightcolor=BG, darkcolor=BG,
+                troughcolor=FIELD, selectbackground=SELECT, selectforeground=FG,
+                insertcolor=FG, arrowcolor=FG, font=(FONT, 10))
+    s.map(".", foreground=[("disabled", FG_DIM)])
+    s.configure("TButton", background=BTN, foreground=FG, bordercolor=BORDER,
+                lightcolor=BTN, darkcolor=BTN, focuscolor=BTN, padding=(px(8), px(2)),
+                font=(FONT, 9), width=-4)  # size to the text (theme default is a wide minimum)
+    s.map("TButton", background=[("disabled", BG), ("pressed", SELECT), ("active", BTN_HOVER)],
+          lightcolor=[("active", BTN_HOVER)], darkcolor=[("active", BTN_HOVER)],
+          bordercolor=[("active", ACCENT)])
+    # big glowing primary / danger buttons
+    s.configure("Accent.TButton", background=ACCENT, bordercolor=ACCENT_HOVER,
+                lightcolor=ACCENT, darkcolor=ACCENT, focuscolor=ACCENT,
+                font=(FONT, 9, "bold"), padding=(px(14), px(2)))
+    s.map("Accent.TButton", background=[("disabled", BTN), ("pressed", PINK), ("active", ACCENT_HOVER)],
+          lightcolor=[("active", ACCENT_HOVER)], darkcolor=[("active", ACCENT_HOVER)],
+          bordercolor=[("disabled", BORDER)], foreground=[("disabled", FG_DIM)])
+    s.configure("Danger.TButton", background="#3a1626", bordercolor=PINK,
+                lightcolor="#3a1626", darkcolor="#3a1626", focuscolor="#3a1626",
+                font=(FONT, 9, "bold"), padding=(px(14), px(2)))
+    s.map("Danger.TButton", background=[("disabled", BTN), ("pressed", PINK), ("active", "#5a1e3a")],
+          lightcolor=[("active", "#5a1e3a")], darkcolor=[("active", "#5a1e3a")],
+          bordercolor=[("disabled", BORDER)], foreground=[("disabled", FG_DIM)])
+    s.configure("Card.TFrame", background=CARD)
+    s.configure("Card.TLabel", background=CARD, foreground=FG)
+    s.configure("CardDim.TLabel", background=CARD, foreground=FG_DIM, font=(FONT, 9))
+    s.configure("Section.TLabel", background=BG, foreground=FG_DIM, font=(FONT, 9, "bold"))
+    for w in ("TEntry", "TSpinbox"):
+        s.configure(w, fieldbackground=FIELD, foreground=FG, insertcolor=FG,
+                    lightcolor=FIELD, darkcolor=FIELD, background=BTN)
+        s.map(w, fieldbackground=[("disabled", BG)], foreground=[("disabled", FG_DIM)])
+    for w in ("TCheckbutton", "TRadiobutton"):
+        s.configure(w, background=BG, foreground=FG, indicatorbackground=FIELD,
+                    indicatorforeground=FG, focuscolor=BG)
+        s.map(w, background=[("active", BG)], indicatorbackground=[("selected", SELECT)])
+    s.configure("TLabelframe", background=BG, bordercolor=BORDER)
+    s.configure("TLabelframe.Label", background=BG, foreground=FG)
+    s.configure("Treeview", background=FIELD, fieldbackground=FIELD, foreground=FG,
+                bordercolor=CARD, lightcolor=CARD, darkcolor=CARD, rowheight=px(32),
+                font=(FONT, 10))
+    s.map("Treeview", background=[("selected", SELECT)])
+    # no expand-arrow space in the first column: it only holds the presence dot
+    s.layout("Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
+        ("Treeitem.image", {"side": "left", "sticky": ""}),
+        ("Treeitem.text", {"side": "left", "sticky": ""})]})])  # no focus box around the empty text
+    s.configure("Treeview.Heading", background=CARD, foreground=ACCENT_HOVER, bordercolor=CARD,
+                lightcolor=CARD, darkcolor=CARD, relief="flat", font=(FONT, 9, "bold"),
+                padding=(px(6), px(8)))
+    s.map("Treeview.Heading", background=[("active", CARD)], foreground=[("active", PINK)])
+    s.configure("Vertical.TScrollbar", background=BTN, troughcolor=FIELD,
+                bordercolor=BORDER, lightcolor=BTN, darkcolor=BTN, arrowcolor=FG)
+    s.map("Vertical.TScrollbar", background=[("active", BTN_HOVER)])
+
+
+# ================================================================ bubbly look
+# Rounded, pill-shaped buttons and soft rounded cards. Needs Pillow (for smooth,
+# anti-aliased curves); without it, or with "bubbly": false in config.json, the app
+# keeps the original square look. Toggle it with the "✨ Bubbly" switch at the bottom.
+try:
+    from PIL import Image as _PILImage, ImageDraw as _PILDraw, ImageTk as _PILTk
+except ImportError:
+    _PILImage = None
+
+BUBBLY = False  # set at startup from config
+
+
+def rounded_image(w, h, r, fill, outline=None, width=1, ss=4):
+    """Smooth rounded rectangle as a Tk image (drawn 4x bigger, then scaled down)."""
+    img = _PILImage.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+    _PILDraw.Draw(img).rounded_rectangle(
+        (0, 0, w * ss - 1, h * ss - 1), radius=r * ss, fill=fill,
+        outline=outline, width=width * ss if outline else 0)
+    return _PILTk.PhotoImage(img.resize((w, h), _PILImage.LANCZOS))
+
+
+def apply_bubbly(root):
+    """Swap the flat button look for pill-shaped buttons."""
+    global BUBBLY
+    BUBBLY = True
+    s = ttk.Style(root)
+    r = px(13)
+    size = 2 * r + 4
+    keep = root._bubble_imgs = []
+
+    def pill(name, fill, hover, pressed, edge, hover_edge, disabled=BG, disabled_edge=BORDER):
+        imgs = [rounded_image(size, size, r, c, e, px(1)) for c, e in
+                ((fill, edge), (hover, hover_edge), (pressed, hover_edge), (disabled, disabled_edge))]
+        keep.extend(imgs)
+        s.element_create(f"{name}.pill", "image", imgs[0],
+                         ("disabled", imgs[3]), ("pressed", imgs[2]), ("active", imgs[1]),
+                         border=r, padding=(px(2), px(1)), sticky="nsew")
+        s.layout(name, [(f"{name}.pill", {"sticky": "nsew", "children": [
+            ("Button.padding", {"sticky": "nsew", "children": [
+                ("Button.label", {"sticky": "nsew"})]})]})])
+        # corners outside the pill show the window colour, not a square
+        s.configure(name, background=BG, padding=(px(8), px(4)))
+        s.map(name, background=[("disabled", BG), ("pressed", BG), ("active", BG)])
+
+    pill("TButton", BTN, BTN_HOVER, SELECT, BORDER, ACCENT)
+    pill("Accent.TButton", ACCENT, ACCENT_HOVER, PINK, ACCENT_HOVER, "#c4b5fd", BTN, BORDER)
+    pill("Danger.TButton", "#3a1626", "#5a1e3a", PINK, PINK, "#f9a8d4", BTN, BORDER)
+    s.configure("Accent.TButton", padding=(px(14), px(4)))
+    s.configure("Danger.TButton", padding=(px(14), px(4)))
+    # comfier list
+    s.configure("Treeview", rowheight=px(34))
+    # slim rounded-looking scrollbar
+    s.configure("Vertical.TScrollbar", gripcount=0, arrowsize=px(10), width=px(10),
+                background=BTN_HOVER, troughcolor=CARD, bordercolor=CARD,
+                lightcolor=BTN_HOVER, darkcolor=BTN_HOVER)
+
+
+def gear_image(size, color=FG):
+    """Outline gear icon (8 rounded teeth, ring in the middle), drawn smooth."""
+    import math
+    from PIL import ImageChops, ImageFilter
+    ss = 8
+    n = size * ss
+    c = n / 2
+    teeth, half, ramp = 8, math.radians(12.5), math.radians(9)
+    pitch = 2 * math.pi / teeth
+    pts = []
+    for i in range(1440):
+        t = 2 * math.pi * i / 1440
+        k = (t + math.pi / 2) % pitch
+        dist = min(k, pitch - k)  # angle to the nearest tooth's centre
+        if dist <= half:
+            f = 1.0
+        elif dist >= half + ramp:
+            f = 0.0
+        else:
+            x = (dist - half) / ramp
+            f = 1 - x * x * (3 - 2 * x)  # smooth tooth corners
+        r = n * 0.355 + n * (0.47 - 0.355) * f
+        pts.append((c + r * math.cos(t), c + r * math.sin(t)))
+    w = round(n * 0.062) | 1  # line thickness
+    mask = _PILImage.new("L", (n, n), 0)
+    _PILDraw.Draw(mask).polygon(pts, fill=255)
+    outline = ImageChops.subtract(mask, mask.filter(ImageFilter.MinFilter(2 * w + 1)))
+    d = _PILDraw.Draw(outline)
+    for rr, fill in ((n * 0.17, 255), (n * 0.17 - w, 0)):  # the ring
+        d.ellipse((c - rr, c - rr, c + rr, c + rr), fill=fill)
+    img = _PILImage.new("RGBA", (n, n), color)
+    img.putalpha(outline)
+    return _PILTk.PhotoImage(img.resize((size, size), _PILImage.LANCZOS))
+
+
+def make_card(parent):
+    """A card panel. Returns (outer, inner): pack/grid the outer one, put content in
+    the inner one. Bubbly: soft rounded corners; classic: square with a thin border."""
+    if not BUBBLY:
+        f = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
+        return f, f
+    outer = tk.Frame(parent, bg=BG)
+    bg = tk.Label(outer, bg=BG, bd=0, highlightthickness=0)
+    bg.place(x=0, y=0, relwidth=1, relheight=1)
+    inner = tk.Frame(outer, bg=CARD)
+    pad = px(7)  # keeps the square inner frame clear of the rounded corners
+    inner.pack(fill="both", expand=True, padx=pad, pady=pad)
+
+    def redraw(e):
+        if e.width < 4 or e.height < 4:
+            return
+        bg.image = rounded_image(e.width, e.height, px(18), CARD, BORDER, px(1))
+        bg.configure(image=bg.image)
+
+    outer.bind("<Configure>", redraw)
+    return outer, inner
+
+
+# ======================================================================= config
+def load_config():
+    cfg = {}
+    if CONFIG_PATH.exists():
+        cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    top_place = cfg.get("place_id")
+    top_code = cfg.get("private_server_link_code") or ""
+    accounts = []
+    for a in cfg.get("accounts", []):
+        cookie = (a.get("cookie") or "").strip()
+        if not cookie or cookie.startswith("PASTE"):
+            continue  # skip example placeholders
+        accounts.append({
+            "id": a.get("id") or uuid.uuid4().hex[:8],
+            "name": a.get("name") or "account",
+            "cookie": cookie,
+            "place_id": a.get("place_id", top_place),
+            "link_code": a.get("link_code", top_code) or "",
+            "enabled": a.get("enabled", True),
+            "fullscreen": bool(a.get("fullscreen", False)),
+        })
+    return {
+        "settings": {**DEFAULT_SETTINGS, **cfg.get("settings", {})},
+        # always keep the built-in patterns; anything extra in config.json is added on top
+        "disconnect_patterns": DEFAULT_PATTERNS + [
+            p for p in cfg.get("disconnect_patterns", []) if p not in DEFAULT_PATTERNS],
+        "accounts": accounts,
+        "hide_usernames": bool(cfg.get("hide_usernames", False)),
+        "bubbly": bool(cfg.get("bubbly", True)),
+        "game_names": dict(cfg.get("game_names", {})),  # place id -> game name (cache)
+        # phone view: on by default, LAN only, locked behind a random key
+        "web": {"enabled": False, "port": 8765, **cfg.get("web", {}),
+                "key": cfg.get("web", {}).get("key") or secrets.token_urlsafe(12)},
+    }
+
+
+def save_config(cfg):
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+
+# ================================================================= roblox web
+def session_for(cookie):
+    s = requests.Session()
+    s.cookies.set(".ROBLOSECURITY", cookie.strip(), domain=".roblox.com")
+    s.headers.update({"User-Agent": UA, "Referer": "https://www.roblox.com/",
+                      "Origin": "https://www.roblox.com"})
+    return s
+
+
+def post_csrf(s, url, **kw):
+    r = s.post(url, timeout=15, **kw)
+    token = r.headers.get("x-csrf-token")
+    if r.status_code == 403 and token:
+        s.headers["X-CSRF-TOKEN"] = token
+        r = s.post(url, timeout=15, **kw)
+    return r
+
+
+def get_user(cookie):
+    r = session_for(cookie).get(USER_URL, timeout=15)
+    if r.status_code == 401:
+        raise RuntimeError("Cookie is invalid or expired.")
+    r.raise_for_status()
+    return r.json()
+
+
+def get_presence(cookie, uid):
+    """Roblox presence type for this user: 0 offline, 1 online (site/app), 2 in game,
+    3 in Studio, 4 invisible. Asked with the account's own cookie so privacy
+    settings never hide it."""
+    r = post_csrf(session_for(cookie), PRESENCE_URL, json={"userIds": [uid]})
+    r.raise_for_status()
+    p = r.json()["userPresences"][0]
+    return int(p.get("userPresenceType", 0))
+
+
+def get_auth_ticket(cookie):
+    r = post_csrf(session_for(cookie), AUTH_URL, json={})
+    ticket = r.headers.get("rbx-authentication-ticket")
+    if not ticket:
+        if r.status_code == 401:
+            raise RuntimeError("cookie expired")
+        raise RuntimeError(f"couldn't get login ticket (HTTP {r.status_code})")
+    return ticket
+
+
+def resolve_share_link(cookie, code):
+    r = post_csrf(session_for(cookie), SHARE_URL, json={"linkId": code, "linkType": "Server"})
+    try:
+        data = r.json()["privateServerInviteData"]
+        return int(data["placeId"]), data["linkCode"]
+    except Exception:
+        raise ValueError(
+            "Couldn't read that share link (it may be expired, or the account can't join it).\n"
+            "Try the older style link with privateServerLinkCode= in it instead.")
+
+
+def build_launch_uri(ticket, place_id, link_code=""):
+    tracker = random.randint(10**11, 10**12 - 1)
+    if link_code:
+        pl = (f"{PLACE_LAUNCHER}?request=RequestPrivateGame&placeId={place_id}"
+              f"&linkCode={link_code}&browserTrackerId={tracker}")
+    else:
+        pl = (f"{PLACE_LAUNCHER}?request=RequestGame&browserTrackerId={tracker}"
+              f"&placeId={place_id}&isPlayTogetherGame=false"
+              f"&joinAttemptId={uuid.uuid4()}&joinAttemptOrigin=PlayButton")
+    return ("roblox-player:1+launchmode:play"
+            f"+gameinfo:{ticket}+launchtime:{int(time.time() * 1000)}"
+            f"+placelauncherurl:{quote(pl, safe='')}"
+            f"+browsertrackerid:{tracker}+robloxLocale:en_us+gameLocale:en_us")
+
+
+def fetch_game_name(place_id):
+    """The game's name on Roblox (public info, no login needed)."""
+    u = requests.get(f"https://apis.roblox.com/universes/v1/places/{place_id}/universe",
+                     headers={"User-Agent": UA}, timeout=10)
+    u.raise_for_status()
+    g = requests.get("https://games.roblox.com/v1/games",
+                     params={"universeIds": u.json()["universeId"]},
+                     headers={"User-Agent": UA}, timeout=10)
+    g.raise_for_status()
+    return g.json()["data"][0]["name"]
+
+
+def parse_place(text):
+    text = text.strip()
+    m = re.search(r"/games/(\d+)", text)
+    if m:
+        return int(m.group(1))
+    if text.isdigit():
+        return int(text)
+    return None
+
+
+def parse_private(text):
+    """Returns (place_id or None, link_code or None, share_code or None)."""
+    text = text.strip()
+    if "roblox.com" in text or text.startswith("http"):
+        u = urlparse(text if text.startswith("http") else "https://" + text)
+        q = parse_qs(u.query)
+        m = re.search(r"/games/(\d+)", u.path)
+        place = int(m.group(1)) if m else None
+        if "privateServerLinkCode" in q:
+            return place, q["privateServerLinkCode"][0], None
+        if "code" in q:
+            return None, None, q["code"][0]
+        raise ValueError("That link doesn't look like a private server link.")
+    return None, text, None  # bare link code
+
+
+# ============================================================ windows / process
+_mutex_handle = None
+
+
+def grab_singleton_mutex():
+    """Hold Roblox's single-instance mutex so every client thinks it's the only one."""
+    global _mutex_handle
+    if os.name != "nt":
+        return True
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    _mutex_handle = kernel32.CreateMutexW(None, True, "ROBLOX_singletonMutex")
+    if kernel32.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+        return True
+    # Already exists (e.g. this app was restarted with Roblox still open): take it over.
+    # 0 = WAIT_OBJECT_0, 0x80 = WAIT_ABANDONED (the previous run of this app closed).
+    return kernel32.WaitForSingleObject(_mutex_handle, 0) in (0, 0x80)
+
+
+TRAY_FLAG = "--launch-to-tray"  # how Roblox starts its background tray process
+GAME_WINDOW_CLASS = "WINDOWSCLIENT"  # class of a Roblox game window
+
+
+def _window_classes_by_pid():
+    """pid -> set of its top-level window class names."""
+    out = collections.defaultdict(set)
+    if os.name != "nt":
+        return out
+    u32 = ctypes.windll.user32
+    enum = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def cb(hwnd, _):
+        owner = ctypes.c_ulong()
+        u32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(owner))
+        cls = ctypes.create_unicode_buffer(64)
+        u32.GetClassNameW(ctypes.c_void_p(hwnd), cls, 64)
+        out[owner.value].add(cls.value)
+        return True
+
+    u32.EnumWindows(enum(cb), None)
+    return out
+
+
+def _roblox_procs():
+    """Every RobloxPlayerBeta.exe as a dict:
+    pid, tray (started as Roblox's tray process), game (has a game window),
+    started (time), exe (install path)."""
+    classes = _window_classes_by_pid()
+    out = []
+    for p in psutil.process_iter(["name"]):
+        try:
+            if (p.info["name"] or "").lower() != PROC_NAME:
+                continue
+            out.append({"pid": p.pid, "tray": TRAY_FLAG in " ".join(p.cmdline()),
+                        "game": GAME_WINDOW_CLASS in classes.get(p.pid, ()),
+                        "started": p.create_time(), "exe": p.exe()})
+        except psutil.Error:
+            pass
+    return out
+
+
+def _idle_tray(p):
+    """A tray process with no game in it. (Roblox hands new launches to its tray
+    process, so a tray process can end up running a game: that one has a window.)"""
+    return p["tray"] and not p["game"]
+
+
+def roblox_pids():
+    """Roblox clients that are (or may become) games: everything but idle tray processes."""
+    return {p["pid"] for p in _roblox_procs() if not _idle_tray(p)}
+
+
+def tray_record(exe):
+    """The tray process Roblox has on record for this install (new launches are handed
+    to it). Returns (pid, window still exists), (0, False) if none, None if unreadable.
+    Read-only: Roblox's shared memory '<exe path>.shm' holds the window at offset 0 and
+    the pid at offset 8."""
+    if os.name != "nt" or not exe:
+        return None
+    k32 = ctypes.windll.kernel32
+    k32.OpenFileMappingW.restype = ctypes.c_void_p
+    k32.MapViewOfFile.restype = ctypes.c_void_p
+    k32.MapViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
+                                  ctypes.c_ulong, ctypes.c_size_t]
+    k32.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    h = k32.OpenFileMappingW(0x0004, False, "Local\\" + exe.replace("\\", "_") + ".shm")
+    if not h:
+        return 0, False  # no Roblox open for this install: nothing on record
+    try:
+        view = k32.MapViewOfFile(h, 0x0004, 0, 0, 16)  # FILE_MAP_READ
+        if not view:
+            return None
+        try:
+            hwnd, pid = struct.unpack_from("<QI", ctypes.string_at(view, 12))
+        finally:
+            k32.UnmapViewOfFile(view)
+    finally:
+        k32.CloseHandle(h)
+    alive = bool(hwnd) and bool(ctypes.windll.user32.IsWindow(ctypes.c_void_p(hwnd)))
+    return pid, alive
+
+
+def stale_tray_record():
+    """True if Roblox's tray record points at a process that's gone while other Roblox
+    windows keep it alive. New launches then fail (they're handed to a dead window)
+    until every Roblox window has been closed once."""
+    procs = _roblox_procs()
+    for exe in {p["exe"] for p in procs}:
+        rec = tray_record(exe)
+        if rec and rec[0] and not rec[1] and not psutil.pid_exists(rec[0]):
+            return True
+    return False
+
+
+if os.name == "nt":
+    from ctypes import wintypes as _wt
+
+    class _GUID(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort),
+                    ("d", ctypes.c_ubyte * 8)]
+
+    class _NOTIFYICONDATA(ctypes.Structure):
+        _fields_ = [("cbSize", _wt.DWORD), ("hWnd", _wt.HWND), ("uID", _wt.UINT),
+                    ("uFlags", _wt.UINT), ("uCallbackMessage", _wt.UINT), ("hIcon", _wt.HICON),
+                    ("szTip", _wt.WCHAR * 128), ("dwState", _wt.DWORD), ("dwStateMask", _wt.DWORD),
+                    ("szInfo", _wt.WCHAR * 256), ("uVersion", _wt.UINT),
+                    ("szInfoTitle", _wt.WCHAR * 64), ("dwInfoFlags", _wt.DWORD),
+                    ("guidItem", _GUID), ("hBalloonIcon", _wt.HICON)]
+
+
+def _remove_tray_icons(pid):
+    """Take this process's icon out of the system tray (else killing it leaves a
+    'ghost' icon behind until you hover over it). Roblox uses icon id 1."""
+    hwnds = []
+    enum = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def cb(hwnd, _):
+        owner = ctypes.c_ulong()
+        ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(owner))
+        if owner.value == pid:
+            cls = ctypes.create_unicode_buffer(64)
+            ctypes.windll.user32.GetClassNameW(ctypes.c_void_p(hwnd), cls, 64)
+            if cls.value == "SystrayIcon":
+                hwnds.append(hwnd)
+        return True
+
+    ctypes.windll.user32.EnumWindows(enum(cb), None)
+    notify = ctypes.windll.shell32.Shell_NotifyIconW
+    notify.argtypes = [ctypes.c_ulong, ctypes.POINTER(_NOTIFYICONDATA)]
+    for hwnd in hwnds:
+        for icon_id in (1, 0, 2, 3):
+            nid = _NOTIFYICONDATA(cbSize=ctypes.sizeof(_NOTIFYICONDATA), hWnd=hwnd, uID=icon_id)
+            if notify(2, ctypes.byref(nid)):  # 2 = NIM_DELETE
+                break
+
+
+def clear_roblox_tray(min_age=15):
+    """Close Roblox's idle '--launch-to-tray' background processes (no window, not in a
+    game; each adds a tray icon and ~165 MB). Returns how many were closed.
+
+    Roblox hands every new launch to the tray process it has on record. Killing THAT
+    one while other Roblox windows are open leaves a dead record behind, and every new
+    launch then fails. So while anything else runs, the recorded one is kept (one tray
+    icon stays); when nothing else runs, all of them can go. Game windows (including a
+    tray process that was handed a game) are never touched."""
+    if os.name != "nt":
+        return 0
+    procs = _roblox_procs()
+    closed = 0
+    for exe in {p["exe"] for p in procs}:
+        group = [p for p in procs if p["exe"] == exe]
+        idle = [p for p in group if _idle_tray(p) and time.time() - p["started"] >= min_age]
+        if not idle:
+            continue
+        if any(not _idle_tray(p) for p in group):  # games running on this install
+            rec = tray_record(exe)
+            if rec is None:
+                continue  # can't tell which one Roblox relies on: leave them all
+            idle = [p for p in idle if p["pid"] != rec[0]]
+            if not rec[0] and len(idle) == len([p for p in group if _idle_tray(p)]):
+                idle = idle[1:]  # nothing on record yet: keep one to be safe
+        for p in idle:
+            try:
+                _remove_tray_icons(p["pid"])
+            except Exception:
+                pass
+            kill(p["pid"])
+            closed += 1
+    return closed
+
+
+def is_alive(pid):
+    if not pid:
+        return False
+    try:
+        p = psutil.Process(pid)
+        return p.is_running() and p.name().lower() == PROC_NAME
+    except psutil.Error:
+        return False
+
+
+def kill(pid):
+    if not pid:
+        return
+    try:
+        psutil.Process(pid).kill()
+    except psutil.Error:
+        pass
+
+
+def internet_ok():
+    """True if Roblox's site answers at all (any HTTP status counts)."""
+    try:
+        requests.head("https://www.roblox.com/", timeout=6)
+        return True
+    except requests.RequestException:
+        return False
+
+
+if os.name == "nt":
+    _user32 = ctypes.WinDLL("user32")
+    _EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    _user32.EnumWindows.argtypes = [_EnumProc, ctypes.c_void_p]
+    _user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    _user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+    _user32.IsHungAppWindow.argtypes = [ctypes.c_void_p]
+
+
+def window_hung(pid):
+    """True if every visible window of this process is 'Not Responding'."""
+    if os.name != "nt" or not pid:
+        return False
+    states = []
+
+    def cb(hwnd, _):
+        owner = ctypes.c_ulong()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and _user32.IsWindowVisible(hwnd):
+            states.append(bool(_user32.IsHungAppWindow(hwnd)))
+        return True
+
+    try:
+        _user32.EnumWindows(_EnumProc(cb), None)
+    except OSError:
+        return False
+    return bool(states) and all(states)
+
+
+def find_log_for_pid(pid):
+    try:
+        for f in psutil.Process(pid).open_files():
+            p = Path(f.path)
+            if p.suffix.lower() == ".log" and "logs" in str(p.parent).lower():
+                return p
+    except psutil.Error:
+        pass
+    return None
+
+
+def window_userid(pid):
+    """The Roblox user ID a window is logged in as (from its log), or None if not known yet."""
+    path = find_log_for_pid(pid)
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            return last_userid(f.read())
+    except OSError:
+        return None
+
+
+# ====================================================================== browser
+# Each account gets its own Chrome profile (outside OneDrive so it isn't synced), so
+# several accounts can be logged in side by side without touching your normal Chrome.
+BROWSER_DIR = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "RobloxAutoRejoiner" / "browser"
+
+
+def find_browser():
+    """Chrome if installed, else Edge (same engine)."""
+    try:
+        import winreg
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe") as k:
+                    path = winreg.QueryValue(k, None)
+                if path and Path(path).exists():
+                    return path
+            except OSError:
+                pass
+    except ImportError:
+        pass
+    pf, pf86, local = (os.environ.get(v, "") for v in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"))
+    for p in (Path(pf) / "Google/Chrome/Application/chrome.exe",
+              Path(pf86) / "Google/Chrome/Application/chrome.exe",
+              Path(local) / "Google/Chrome/Application/chrome.exe",
+              Path(pf86) / "Microsoft/Edge/Application/msedge.exe",
+              Path(pf) / "Microsoft/Edge/Application/msedge.exe"):
+        if p.exists():
+            return str(p)
+    return None
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def devtools_up(port):
+    try:
+        return requests.get(f"http://127.0.0.1:{port}/json/version", timeout=1).ok
+    except requests.RequestException:
+        return False
+
+
+class DevTools:
+    """Minimal Chrome DevTools connection (one page or the whole browser)."""
+
+    def __init__(self, ws_url):
+        try:
+            import websocket  # pip install websocket-client
+        except ImportError:
+            raise RuntimeError("Run this first:  pip install websocket-client")
+        self.ws = websocket.create_connection(ws_url, timeout=10, suppress_origin=True)
+        self.msg_id = 0
+
+    def call(self, method, **params):
+        self.msg_id += 1
+        self.ws.send(json.dumps({"id": self.msg_id, "method": method, "params": params}))
+        while True:
+            reply = json.loads(self.ws.recv())
+            if reply.get("id") == self.msg_id:
+                if "error" in reply:
+                    raise RuntimeError(reply["error"].get("message", "browser error"))
+                return reply.get("result", {})
+
+    def close(self):
+        try:
+            self.ws.close()
+        except Exception:
+            pass
+
+
+def start_profile_browser(profile, url="about:blank"):
+    """Open (or reuse) the Chrome window for this profile folder.
+    Returns (debug port, True if it was already open)."""
+    exe = find_browser()
+    if not exe:
+        raise RuntimeError("Couldn't find Chrome or Edge.")
+    profile.mkdir(parents=True, exist_ok=True)
+    port_file = profile / "rejoiner_port.txt"
+    # Already open? A second launch with the same profile would just hand off to the
+    # running one and ignore our port, so reuse it instead.
+    try:
+        port = int(port_file.read_text())
+    except (OSError, ValueError):
+        port = 0
+    if port and devtools_up(port):
+        return port, True
+    port = free_port()
+    port_file.write_text(str(port))
+    import subprocess
+    subprocess.Popen([exe, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
+                      "--no-first-run", "--no-default-browser-check", url], close_fds=True)
+    deadline = time.time() + 20
+    while not devtools_up(port):
+        if time.time() > deadline:
+            raise RuntimeError("The browser didn't start.")
+        time.sleep(0.3)
+    return port, False
+
+
+def page_devtools(port):
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        try:
+            targets = requests.get(f"http://127.0.0.1:{port}/json/list", timeout=3).json()
+        except (requests.RequestException, ValueError):
+            targets = []
+        page = next((t for t in targets if t.get("type") == "page"), None)
+        if page:
+            return DevTools(page["webSocketDebuggerUrl"])
+        time.sleep(0.3)
+    raise RuntimeError("Couldn't talk to the browser.")
+
+
+def open_browser_as(acc):
+    """Open a Chrome window logged in as this account (blocking; run in a thread)."""
+    port, already_open = start_profile_browser(BROWSER_DIR / acc["id"])
+    dt = page_devtools(port)
+    try:
+        # log in by putting the account's cookie into this profile, then open Roblox
+        dt.call("Network.setCookie", name=".ROBLOSECURITY", value=acc["cookie"],
+                domain=".roblox.com", path="/", secure=True, httpOnly=True,
+                expires=time.time() + 365 * 86400)
+        if already_open:
+            dt.call("Target.createTarget", url="https://www.roblox.com/home")
+        else:
+            dt.call("Page.navigate", url="https://www.roblox.com/home")
+    finally:
+        dt.close()
+
+
+def login_with_browser(acc_id, cancelled, timeout=15 * 60):
+    """Open a fresh Chrome window on the Roblox login page and wait for you to log in.
+    Returns (cookie, roblox username), or None if the window was closed first.
+    The login is kept in that profile, so the Browser button reuses it later."""
+    profile = BROWSER_DIR / acc_id
+    port, _ = start_profile_browser(profile, "https://www.roblox.com/login")
+    deadline = time.time() + timeout
+    tried = set()
+    while time.time() < deadline and not cancelled.is_set():
+        time.sleep(1.5)
+        if not devtools_up(port):
+            return None  # closed without logging in
+        try:
+            dt = page_devtools(port)
+        except RuntimeError:
+            continue
+        try:
+            cookies = dt.call("Network.getCookies", urls=["https://www.roblox.com/"])["cookies"]
+        except Exception:
+            cookies = []
+        finally:
+            dt.close()
+        cookie = next((c["value"] for c in cookies if c["name"] == ".ROBLOSECURITY"), None)
+        if not cookie or cookie in tried:
+            continue
+        tried.add(cookie)
+        try:
+            name = get_user(cookie)["name"]
+        except Exception:
+            continue  # half-finished login, keep waiting
+        # Close that window. This does NOT log out: the cookie stays valid.
+        try:
+            ver = requests.get(f"http://127.0.0.1:{port}/json/version", timeout=3).json()
+            b = DevTools(ver["webSocketDebuggerUrl"])
+            try:
+                b.call("Browser.close")
+            except Exception:
+                pass
+            b.close()
+        except Exception:
+            pass
+        return cookie, name
+    return None
+
+
+def remove_browser_profile(acc_id):
+    import shutil
+    shutil.rmtree(BROWSER_DIR / acc_id, ignore_errors=True)
+
+
+# ===================================================================== phone view
+def lan_ip():
+    """This PC's address on the local network (no packets are actually sent)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+WEB_PAGE = """<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1220">
+<title>Rejoiner</title>
+<style>
+  :root { --bg:#0b1220; --card:#121c31; --border:#22304f; --fg:#e6e9f5; --dim:#6b7a9e;
+          --good:#4ade80; --warn:#facc15; --bad:#f472b6; --cyan:#67e8f9; --accent:#a78bfa; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:13px/1.35 -apple-system, "Segoe UI", Roboto, sans-serif;
+         height:100vh; height:100dvh; overflow:hidden; display:flex; flex-direction:column;
+         padding:env(safe-area-inset-top) 10px calc(8px + env(safe-area-inset-bottom)); }
+  header { display:flex; align-items:center; gap:8px; padding:8px 2px 4px; flex:none; }
+  header h1 { font-size:15px; margin:0; flex:1; }
+  .pill { font-size:12px; padding:3px 10px; border-radius:99px; background:var(--card);
+          border:1px solid var(--border); color:var(--dim); }
+  .pill.live { color:var(--good); border-color:#1f5f3a; }
+  .pill.off { color:var(--bad); }
+  h2 { font-size:10px; letter-spacing:.08em; color:var(--accent); margin:8px 2px 4px; flex:none; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px;
+          overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
+  #accs { flex:0 1 auto; max-height:38%; }
+  .acc { display:flex; gap:10px; align-items:baseline; padding:6px 10px; border-top:1px solid var(--border); }
+  .acc:first-child { border-top:0; }
+  .acc .n { font-weight:600; min-width:0; flex:0 0 38%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .acc .s { flex:1; font-size:12px; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; vertical-align:1px; }
+  .dot.game { background:#22c55e; } .dot.online { background:#3b82f6; }
+  .good { color:var(--good); } .warn { color:var(--warn); } .bad { color:var(--bad); } .idle { color:var(--dim); }
+  #log { flex:1 1 0; min-height:0; font:11px/1.45 ui-monospace, Menlo, Consolas, monospace; padding:6px 10px; }
+  #log div { padding:1px 0; word-break:break-word; }
+  #log .t { color:var(--dim); } #log .nm { color:var(--cyan); font-weight:700; }
+  .empty { color:var(--dim); padding:8px; }
+  #msg { color:var(--bad); padding:6px 4px; display:none; flex:none; }
+</style></head>
+<body>
+<header><h1>Roblox Auto Rejoiner</h1><span id="state" class="pill">…</span></header>
+<div id="msg"></div>
+<h2>ACCOUNTS <span id="cnt" style="color:var(--dim);font-weight:400"></span></h2><div class="card" id="accs"><div class="empty">Loading…</div></div>
+<h2>ACTIVITY <span id="upd" style="color:var(--dim);font-weight:400"></span></h2>
+<div class="card" id="log"><div class="empty">No activity yet.</div></div>
+<script>
+const q = new URLSearchParams(location.search);
+if (q.get('key')) { localStorage.rejoinKey = q.get('key'); history.replaceState(null, '', location.pathname); }
+const key = localStorage.rejoinKey || '';
+let since = 0, failed = 0;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function tick() {
+  try {
+    const r = await fetch('/api/state?since=' + since, {headers: {'X-Key': key}, cache: 'no-store'});
+    if (r.status === 403) { showMsg('Wrong or missing key. Open the full link from the app (⚙ Settings → Phone view).'); return; }
+    const d = await r.json();
+    failed = 0; $('msg').style.display = 'none';
+    $('state').textContent = d.running ? '● LIVE' : '○ stopped';
+    $('state').className = 'pill ' + (d.running ? 'live' : 'off');
+    $('cnt').textContent = '· ' + d.accounts.filter(a => a.presence === 'game').length + '/' + d.accounts.length + ' in game';
+    $('accs').innerHTML = d.accounts.length ? d.accounts.map(a =>
+      `<div class="acc"><span class="n"><span class="dot ${a.presence}"></span>${esc(a.name)}</span><span class="s ${a.tag}">${esc(a.status)}${a.pid ? ' · PID ' + a.pid : ''}</span></div>`
+    ).join('') : '<div class="empty">No accounts.</div>';
+    if (d.reset) { $('log').innerHTML = ''; }
+    if (d.logs.length) {
+      const box = $('log'), atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+      if (box.querySelector('.empty')) box.innerHTML = '';
+      for (const l of d.logs) {
+        const el = document.createElement('div');
+        el.innerHTML = `<span class="t">${l.t}</span>  ${l.name ? `<span class="nm">${esc(l.name)}</span>  ` : ''}<span class="${l.tag}">${esc(l.text)}</span>`;
+        box.appendChild(el);
+      }
+      while (box.children.length > 500) box.firstChild.remove();
+      if (atBottom || since === 0) box.scrollTop = box.scrollHeight;
+    }
+    since = d.last;
+    $('upd').textContent = '· updated ' + new Date().toLocaleTimeString();
+  } catch (e) {
+    if (++failed >= 2) showMsg("Can't reach the PC. Is the app open and your phone on the same Wi-Fi?");
+  }
+}
+function showMsg(t) { $('msg').textContent = t; $('msg').style.display = 'block'; }
+tick(); setInterval(tick, 3000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+</script>
+</body></html>
+"""
+
+
+class WebView:
+    """Tiny read-only web page so you can watch the log from your phone (same Wi-Fi).
+    Never sends cookies or game links - only names, statuses and the activity log."""
+
+    def __init__(self, app, port, key):
+        self.app, self.port, self.key = app, port, key
+        self.logs = collections.deque(maxlen=500)
+        self.next_id = 1
+        self.lock = threading.Lock()
+        self.server = None
+
+    def add_log(self, t, name, text, tag):
+        with self.lock:
+            self.logs.append({"id": self.next_id, "t": t, "name": name or "", "text": text,
+                              "tag": tag})
+            self.next_id += 1
+
+    def url(self):
+        return f"http://{lan_ip()}:{self.port}/?key={self.key}"
+
+    def state(self, since):
+        with self.lock:
+            last = self.next_id - 1
+            reset = since > last  # the app was restarted since the page last asked
+            logs = [l for l in self.logs if reset or l["id"] > since]
+        app = self.app
+        status_text, pids = dict(app.status_text), dict(app.pids)
+        accounts = []
+        for a in app.snapshot_accounts():
+            status = status_text.get(a["id"], "Idle" if a["enabled"] else "Disabled")
+            accounts.append({"name": a["name"], "status": status, "tag": status_tag(status),
+                             "pid": pids.get(a["id"]) or None,
+                             "presence": app.presence.get(a["id"], "offline")})
+        return {"running": app.engine is not None, "accounts": accounts, "logs": logs,
+                "last": last, "reset": reset}
+
+    def start(self):
+        view = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):  # keep quiet (pythonw has no console anyway)
+                pass
+
+            def send(self, code, body, ctype):
+                data = body.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                u = urlparse(self.path)
+                if u.path == "/":
+                    self.send(200, WEB_PAGE, "text/html; charset=utf-8")
+                elif u.path == "/api/state":
+                    if not hmac.compare_digest(self.headers.get("X-Key", ""), view.key):
+                        self.send(403, '{"error":"bad key"}', "application/json")
+                        return
+                    qs = parse_qs(u.query)
+                    try:
+                        since = int(qs.get("since", ["0"])[0])
+                    except ValueError:
+                        since = 0
+                    self.send(200, json.dumps(view.state(since)), "application/json")
+                else:
+                    self.send(404, "not found", "text/plain")
+
+        self.server = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def stop(self):
+        if self.server:
+            self.server.shutdown()
+
+
+# ======================================================================= engine
+class Engine(threading.Thread):
+    """Background worker: launches accounts and keeps them in game."""
+
+    def __init__(self, app):
+        super().__init__(daemon=True)
+        self.app = app
+        self.stop_evt = threading.Event()
+        self.cmds = queue.Queue()
+        self.state = {}
+        self.others = {}  # pid -> log scan state for windows not tied to an account
+
+    # -- helpers
+    def st(self, acc_id):
+        return self.state.setdefault(acc_id, {
+            "pid": None, "log_path": None, "log_pos": 0,
+            "next_try": 0.0, "fails": 0, "force": False,
+            "hung": 0, "offline": False, "in_game": False, "launched_at": 0.0,
+            "uid": None})
+
+    def account_uid(self, acc, st):
+        if not st["uid"]:
+            try:
+                st["uid"] = int(get_user(acc["cookie"])["id"])
+            except Exception:
+                return None
+        return st["uid"]
+
+    def close_duplicates(self, acc, st):
+        """Close every other Roblox window logged into this account. Two windows on one
+        account kick each other ("joined a game from another device") forever."""
+        uid = self.account_uid(acc, st)
+        if not uid:
+            return
+        closed = [pid for pid in roblox_pids() if window_userid(pid) == uid]
+        for pid in closed:
+            kill(pid)
+            self.log(f"Closed another window logged into this account (PID {pid}).", acc["name"])
+        if closed:
+            self.wait(2)
+
+    def close_dead_windows(self):
+        """Close Roblox windows this app isn't watching that are stuck on a
+        'Disconnected' / error screen (e.g. left over from an earlier run, an account
+        that was removed, or a window whose rejoin opened a new one)."""
+        tracked = {s["pid"] for s in self.state.values() if s["pid"]}
+        patterns = self.app.patterns()
+        pids = roblox_pids()
+        for pid in list(self.others):
+            if pid not in pids:
+                del self.others[pid]
+        for pid in pids - tracked:
+            info = self.others.get(pid)
+            if not info:
+                path = find_log_for_pid(pid)
+                if not path:
+                    continue
+                info = self.others[pid] = {"path": path, "pos": 0, "dc": -1, "join": -1}
+            try:
+                with open(info["path"], "rb") as f:
+                    f.seek(info["pos"])
+                    chunk = f.read()
+            except OSError:
+                continue
+            base, info["pos"] = info["pos"], info["pos"] + len(chunk)
+            text = chunk.decode("utf-8", "ignore")
+            for m in IN_GAME_RE.finditer(text):
+                info["join"] = base + m.start()
+            for p in patterns:
+                for m in p.finditer(text):
+                    info["dc"] = max(info["dc"], base + m.start())
+            # it disconnected after the last time it joined a game -> dead window
+            if info["dc"] > info["join"]:
+                kill(pid)
+                self.others.pop(pid, None)
+                self.log(f"Closed a disconnected Roblox window (PID {pid}).")
+
+    def status(self, acc_id, text, pid="keep"):
+        self.app.post("status", acc_id, text, pid)
+
+    def log(self, text, name=None):
+        self.app.post("log", text, name)
+
+    def wait(self, secs):
+        return self.stop_evt.wait(secs)
+
+    def settings(self):
+        return self.app.get_settings()
+
+    # -- main loop
+    def run(self):
+        self.log("Started.")
+        next_heartbeat = time.time() + HEARTBEAT_SEC
+        try:
+            self.adopt_existing()
+        except Exception as e:
+            self.log(f"Couldn't check already-open windows: {e}")
+        while not self.stop_evt.is_set():
+            self.handle_cmds()
+            for acc in self.app.snapshot_accounts():
+                if self.stop_evt.is_set():
+                    break
+                self.handle_cmds()
+                if acc["enabled"]:
+                    self.check(acc)
+            if not self.stop_evt.is_set():
+                try:
+                    self.close_dead_windows()
+                except Exception as e:
+                    self.log(f"Couldn't check for disconnected windows: {e}")
+            if time.time() >= next_heartbeat and not self.stop_evt.is_set():
+                next_heartbeat = time.time() + HEARTBEAT_SEC
+                self.heartbeat()
+            self.wait(self.settings()["check_interval_sec"])
+        self.log("Stopped. Open Roblox windows were left running.")
+
+    def heartbeat(self):
+        """Periodic 'still alive' line so you can tell the PC hasn't slept or shut down."""
+        enabled = [a for a in self.app.snapshot_accounts() if a["enabled"]]
+        in_game = sum(1 for a in enabled
+                      if self.st(a["id"])["pid"] and self.st(a["id"])["in_game"])
+        self.log(f"All good - rejoiner is running and functioning "
+                 f"({in_game}/{len(enabled)} account(s) in game).")
+
+    def adopt_existing(self):
+        """On Start: take over Roblox windows that are already open, so accounts
+        already in a game aren't rejoined. Windows sitting in the app get closed."""
+        pids = roblox_pids()
+        if not pids:
+            return
+        self.log(f"Found {len(pids)} Roblox window(s) already open - checking which accounts are in game...")
+        # A window that's still loading hasn't written its user ID yet: give those up to
+        # 60s, otherwise we'd launch a second window for the same account and they'd
+        # kick each other forever.
+        deadline = time.time() + 60
+        while True:
+            pids = roblox_pids()
+            unknown = [p for p in pids if window_userid(p) is None]
+            if not unknown or time.time() > deadline or self.stop_evt.is_set():
+                break
+            self.wait(3)
+        if unknown:
+            self.log(f"{len(unknown)} window(s) never showed which account they are - leaving them alone.")
+
+        # which account is each window logged in as?
+        windows = {}  # user id -> (pid, log path, log text)
+        for pid in pids:
+            path = find_log_for_pid(pid)
+            if not path:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            uid = last_userid(text)
+            if uid:
+                if uid in windows:  # two windows on one account: keep one, close the other
+                    kill(windows[uid][0])
+                windows[uid] = (pid, path, text)
+
+        for acc in self.app.snapshot_accounts():
+            if not acc["enabled"] or self.stop_evt.is_set():
+                continue
+            st = self.st(acc["id"])
+            uid = self.account_uid(acc, st)
+            if not uid or uid not in windows:
+                continue
+            pid, path, text = windows.pop(uid)
+            stages = STAGE_RE.findall(text)
+            in_game = stages[-1] == "UGCGame" if stages else bool(IN_GAME_RE.search(text))
+            if in_game:
+                st.update(pid=pid, log_path=path, log_pos=len(text.encode("utf-8", "ignore")),
+                          in_game=True, hung=0, launched_at=time.time(), next_try=0)
+                self.status(acc["id"], "Running (was already in game)", pid=pid)
+                self.log(f"Already in game (PID {pid}) - leaving it alone.", acc["name"])
+            else:
+                kill(pid)
+                self.log(f"Open but not in a game (PID {pid}) - closing it to rejoin.", acc["name"])
+        self.wait(2)
+
+    def handle_cmds(self):
+        while True:
+            try:
+                cmd, acc_id = self.cmds.get_nowait()
+            except queue.Empty:
+                return
+            st = self.st(acc_id)
+            if cmd == "rejoin":
+                st["force"] = True
+                st["next_try"] = 0
+            elif cmd == "close":
+                kill(st["pid"])
+                st.update(pid=None, log_path=None, log_pos=0)
+                self.status(acc_id, "Closed (disabled)", pid=None)
+
+    def check(self, acc):
+        st = self.st(acc["id"])
+        if st["force"]:
+            st["force"] = False
+            if is_alive(st["pid"]):
+                kill(st["pid"])
+                self.wait(2)
+            self.launch(acc, st, "Rejoin requested")
+            return
+
+        if time.time() < st["next_try"]:
+            return
+
+        if not is_alive(st["pid"]):
+            self.launch(acc, st, "Window closed or crashed" if st["pid"] else None)
+            return
+
+        if not st["log_path"]:
+            st["log_path"] = find_log_for_pid(st["pid"])
+        text = self.read_new_log(st)
+
+        # Kicked back to the Roblox app home page (or never left it)?
+        stages = STAGE_RE.findall(text)
+        if stages:
+            st["in_game"] = stages[-1] == "UGCGame"
+            if stages[-1] in APP_HOME_STAGES:
+                self.restart(acc, st, "Sitting in the Roblox app, not in game")
+                return
+        elif IN_GAME_RE.search(text):
+            st["in_game"] = True
+        if (st["log_path"] and not st["in_game"]
+                and time.time() - st["launched_at"] > self.settings()["join_timeout_sec"]):
+            self.restart(acc, st, "Never got into the game")
+            return
+
+        for pat in self.app.patterns():
+            m = pat.search(text)
+            if m:
+                kill(st["pid"])
+                self.wait(2)
+                self.launch(acc, st, f"Disconnected ({m.group(0).strip()})")
+                return
+
+        if window_hung(st["pid"]):
+            st["hung"] += 1
+            if st["hung"] >= HUNG_CHECKS_BEFORE_REJOIN:
+                kill(st["pid"])
+                self.wait(2)
+                self.launch(acc, st, "Window frozen (Not Responding)")
+                return
+            self.status(acc["id"], "Window not responding - watching")
+        elif st["hung"]:
+            st["hung"] = 0
+            self.status(acc["id"], "Running")
+
+    def restart(self, acc, st, reason):
+        """Close this account's Roblox window and join again."""
+        kill(st["pid"])
+        self.wait(2)
+        self.launch(acc, st, reason)
+
+    def read_new_log(self, st):
+        if not st["log_path"]:
+            return ""
+        try:
+            with open(st["log_path"], "r", encoding="utf-8", errors="ignore") as f:
+                f.seek(st["log_pos"])
+                text = f.read()
+                st["log_pos"] = f.tell()
+                return text
+        except OSError:
+            return ""
+
+    def retry_later(self, acc, st, why):
+        st["fails"] += 1
+        delay = min(60 * st["fails"], 600)
+        st["next_try"] = time.time() + delay
+        self.status(acc["id"], f"{why} - retrying in {delay}s", pid=None)
+        self.log(f"{why}. Retrying in {delay}s.", acc["name"])
+
+    def launch(self, acc, st, reason=None):
+        s = self.settings()
+        if reason:
+            self.log(f"{reason} -> rejoining", acc["name"])
+        st.update(pid=None, log_path=None, log_pos=0, hung=0, in_game=False,
+                  launched_at=time.time())
+
+        if not acc.get("place_id"):
+            st["next_try"] = time.time() + 30
+            self.status(acc["id"], "No game set", pid=None)
+            return
+
+        # No internet: don't burn retries, just try again on the next check.
+        if not internet_ok():
+            if not st["offline"]:
+                self.log("No internet - will rejoin once it's back.", acc["name"])
+            st["offline"] = True
+            self.status(acc["id"], "Waiting for internet...", pid=None)
+            return
+        if st["offline"]:
+            self.log("Internet is back.", acc["name"])
+            st["offline"] = False
+
+        self.status(acc["id"], "Launching...", pid=None)
+        self.close_duplicates(acc, st)
+        try:
+            ticket = get_auth_ticket(acc["cookie"])
+        except Exception as e:
+            self.retry_later(acc, st, "Cookie expired" if "expired" in str(e) else f"Launch failed: {e}")
+            return
+
+        if stale_tray_record():
+            self.log("Roblox's launch record is broken (its tray process was closed while games "
+                     "were open), so this launch will probably fail. Close EVERY Roblox window "
+                     "once to reset it.", acc["name"])
+        before = roblox_pids()
+        os.startfile(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")))
+        if acc.get("fullscreen") and st["uid"]:
+            fullscreen_when_ready(st["uid"])
+
+        # Roblox often hands the launch to its tray process: the process we started exits
+        # straight away and the game shows up in the tray process instead. So only accept
+        # a process that's still alive a few seconds later.
+        deadline = time.time() + s["launch_timeout_sec"]
+        ignore = set()
+        while time.time() < deadline and not self.stop_evt.is_set():
+            new = [p for p in roblox_pids() - before - ignore if is_alive(p)]
+            if new:
+                cand = min(new)
+                if self.wait(3):
+                    break
+                if is_alive(cand):
+                    st["pid"] = cand
+                    break
+                ignore.add(cand)  # just the hand-off stub
+                continue
+            self.wait(1)
+
+        if not st["pid"]:
+            if not self.stop_evt.is_set():
+                self.retry_later(acc, st, "Client never opened")
+            return
+
+        deadline = time.time() + 30
+        while time.time() < deadline and not st["log_path"] and not self.stop_evt.is_set():
+            st["log_path"] = find_log_for_pid(st["pid"])
+            if not st["log_path"]:
+                self.wait(1)
+
+        st["fails"] = 0
+        st["next_try"] = time.time() + s["min_seconds_between_rejoins"]
+        where = f"private server in {acc['place_id']}" if acc.get("link_code") else f"place {acc['place_id']}"
+        self.status(acc["id"], "Running" if st["log_path"] else "Running (crash detection only)", pid=st["pid"])
+        self.log(f"Joined {where} (PID {st['pid']})", acc["name"])
+        self.wait(s["seconds_between_launches"])
+
+
+# ===================================================================== presence
+class PresenceWatcher(threading.Thread):
+    """Always running (rejoiner on or off): works out which accounts are in a game.
+
+    1. Roblox windows on this PC: reads each window's log to see which account it is
+       and whether it's in a game right now (no network needed, updates fast).
+    2. Roblox's presence API, for accounts with no window here (e.g. playing on
+       another PC or a phone).
+    Posts ("presence", account id, state) with state in game / online / offline.
+    """
+
+    def __init__(self, app):
+        super().__init__(daemon=True)
+        self.app = app
+        self.stop_evt = threading.Event()
+        self.wake = threading.Event()
+        self.uids = {}      # cookie -> user id
+        self.names = {}     # cookie -> Roblox username
+        self.uid_retry = {}  # cookie -> time to try again after a failed lookup
+        self.windows = {}   # pid -> {"path", "pos", "uid", "join", "dc", "home"}
+        self.last = {}      # account id -> state last posted
+
+    def run(self):
+        while not self.stop_evt.is_set():
+            try:
+                self.scan()
+            except Exception:
+                pass  # never let a hiccup kill the dots
+            self.wake.wait(PRESENCE_EVERY_SEC)
+            self.wake.clear()
+
+    def uid_for(self, cookie):
+        if cookie in self.uids:
+            return self.uids[cookie]
+        if time.time() < self.uid_retry.get(cookie, 0):
+            return None
+        try:
+            u = get_user(cookie)
+            self.uids[cookie] = int(u["id"])
+            self.names[cookie] = u["name"]
+            return self.uids[cookie]
+        except Exception:
+            self.uid_retry[cookie] = time.time() + 300  # expired cookie / offline
+            return None
+
+    def local_windows(self):
+        """user id -> True if that account's window on this PC is in a game."""
+        pids = roblox_pids()
+        for pid in list(self.windows):
+            if pid not in pids:
+                del self.windows[pid]
+        patterns = self.app.patterns()
+        result = {}
+        for pid in pids:
+            info = self.windows.get(pid)
+            if not info:
+                path = find_log_for_pid(pid)
+                if not path:
+                    continue
+                info = self.windows[pid] = {"path": path, "pos": 0, "uid": None,
+                                            "join": -1, "dc": -1, "home": -1}
+            try:
+                with open(info["path"], "rb") as f:
+                    f.seek(info["pos"])
+                    chunk = f.read()
+            except OSError:
+                continue
+            base, info["pos"] = info["pos"], info["pos"] + len(chunk)
+            text = chunk.decode("utf-8", "ignore")
+            uid = last_userid(text)
+            if uid:
+                info["uid"] = uid  # latest login (a tray process can switch account)
+            for m in IN_GAME_RE.finditer(text):
+                info["join"] = base + m.start()
+            for m in STAGE_RE.finditer(text):
+                if m.group(1) in APP_HOME_STAGES:
+                    info["home"] = base + m.start()
+            for p in patterns:
+                for m in p.finditer(text):
+                    info["dc"] = max(info["dc"], base + m.start())
+            if info["uid"] is not None:
+                in_game = info["join"] > max(info["dc"], info["home"])
+                result[info["uid"]] = result.get(info["uid"], False) or in_game
+        return result
+
+    def scan(self):
+        # runs right when the app opens, then every check: Roblox leaves a tray process
+        # behind on many launches, so they'd pile up again otherwise
+        try:
+            n = clear_roblox_tray()
+            if n:
+                self.app.post("log", f"Cleared {n} leftover Roblox tray process(es) "
+                                     f"from the system tray.", None)
+        except Exception:
+            pass
+        local = self.local_windows()
+        for acc in self.app.snapshot_accounts():
+            if self.stop_evt.is_set():
+                return
+            uid = self.uid_for(acc["cookie"])
+            real = self.names.get(acc["cookie"])
+            if real and acc["name"] != real:
+                self.app.post("rename", acc["id"], real)  # always show the Roblox username
+            if uid is None:
+                state = "offline"
+            elif local.get(uid):
+                state = "game"
+            else:
+                try:
+                    kind = get_presence(acc["cookie"], uid)
+                    state = {1: "online", 2: "game", 3: "online"}.get(kind, "offline")  # Studio counts as online
+                except Exception:
+                    # API down / rate limited: keep the last dot rather than blink it off
+                    state = self.last.get(acc["id"], "online" if uid in local else "offline")
+                if state == "offline" and uid in local:
+                    state = "online"  # window open here but not in a game (yet)
+            if self.last.get(acc["id"]) != state:
+                self.last[acc["id"]] = state
+                self.app.post("presence", acc["id"], state)
+
+
+def game_windows():
+    """[(hwnd, pid)] of every Roblox game window."""
+    out = []
+    u32 = ctypes.windll.user32
+    enum = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+    def cb(hwnd, _):
+        cls = ctypes.create_unicode_buffer(64)
+        u32.GetClassNameW(ctypes.c_void_p(hwnd), cls, 64)
+        if cls.value == GAME_WINDOW_CLASS and u32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+            owner = ctypes.c_ulong()
+            u32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(owner))
+            out.append((hwnd, owner.value))
+        return True
+
+    u32.EnumWindows(enum(cb), None)
+    return out
+
+
+class _RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", _RECT), ("rcWork", _RECT),
+                ("dwFlags", ctypes.c_ulong)]
+
+
+def make_fullscreen(hwnd):
+    """Fill the screen as a normal window: maximized, keeping the title bar and border,
+    with the taskbar still showing (not exclusive/borderless full screen)."""
+    u32 = ctypes.windll.user32
+    h = ctypes.c_void_p(hwnd)
+    if not u32.IsZoomed(h):
+        u32.ShowWindow(h, 3)  # SW_MAXIMIZE
+
+
+def fullscreen_when_ready(uid, timeout=180):
+    """In the background: wait for this account's game window to be in a game, then
+    maximize it. (Doing it earlier gets undone when Roblox sizes its window.)"""
+    def run():
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(2)
+            for hwnd, pid in game_windows():
+                path = find_log_for_pid(pid)
+                if not path:
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                if last_userid(text) != uid:
+                    continue
+                stages = STAGE_RE.findall(text)
+                if stages and stages[-1] == "UGCGame":
+                    make_fullscreen(hwnd)
+                    time.sleep(3)  # once more, in case Roblox resized it while loading
+                    if ctypes.windll.user32.IsWindow(ctypes.c_void_p(hwnd)):
+                        make_fullscreen(hwnd)
+                    return
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def quick_launch(acc):
+    """Launch this account into its game, nothing else (used by Rejoin selected when
+    auto-rejoin is off). First closes any Roblox window already logged into it: two
+    windows on one account keep kicking each other."""
+    if not acc.get("place_id"):
+        raise RuntimeError("no game set (Edit the account to add one)")
+    uid = int(get_user(acc["cookie"])["id"])
+    old = [pid for pid in roblox_pids() if window_userid(pid) == uid]
+    for pid in old:
+        kill(pid)
+    if old:
+        time.sleep(2)
+    ticket = get_auth_ticket(acc["cookie"])
+    os.startfile(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")))
+    if acc.get("fullscreen"):
+        fullscreen_when_ready(uid)
+
+
+# ==================================================================== dialogs
+class GameFrame(ttk.LabelFrame):
+    def __init__(self, master, place_id=None, link_code=""):
+        super().__init__(master, text="Game", padding=px(8))
+        self.mode = tk.StringVar(value="private" if link_code else "public")
+        ttk.Radiobutton(self, text="Public game", variable=self.mode, value="public",
+                        command=self._sync).grid(row=0, column=0, sticky="w")
+        ttk.Radiobutton(self, text="Private server", variable=self.mode, value="private",
+                        command=self._sync).grid(row=0, column=1, sticky="w")
+
+        ttk.Label(self, text="Place ID or game link").grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(8), px(0)))
+        self.place = ttk.Entry(self, width=64)
+        self.place.grid(row=2, column=0, columnspan=2, sticky="ew")
+        if place_id:
+            self.place.insert(0, str(place_id))
+
+        self.priv_lbl = ttk.Label(self, text="Private server link (or link code)")
+        self.priv_lbl.grid(row=3, column=0, columnspan=2, sticky="w", pady=(px(8), px(0)))
+        self.priv = ttk.Entry(self, width=64)
+        self.priv.grid(row=4, column=0, columnspan=2, sticky="ew")
+        if link_code:
+            self.priv.insert(0, link_code)
+        self.hint = ttk.Label(self, foreground=FG_DIM,
+                              text="Paste the whole private server link. The place ID fills in from it.")
+        self.hint.grid(row=5, column=0, columnspan=2, sticky="w", pady=(px(2), px(0)))
+        self._sync()
+
+    def _sync(self):
+        private = self.mode.get() == "private"
+        self.priv.configure(state="normal" if private else "disabled")
+        self.hint.configure(text=("Paste the whole private server link. The place ID fills in from it."
+                                  if private else "e.g. 2753915549 or https://www.roblox.com/games/2753915549/..."))
+
+    def resolve(self, cookie=None):
+        """Returns (place_id, link_code). Raises ValueError with a friendly message."""
+        place = parse_place(self.place.get()) if self.place.get().strip() else None
+        if self.mode.get() == "public":
+            if not place:
+                raise ValueError("Enter a place ID (the number in roblox.com/games/<number>/...).")
+            return place, ""
+
+        priv = self.priv.get().strip()
+        if not priv:
+            raise ValueError("Paste the private server link.")
+        link_place, code, share = parse_private(priv)
+        if share:
+            if not cookie:
+                raise ValueError("Add a cookie first - it's needed to read share links.")
+            link_place, code = resolve_share_link(cookie, share)
+        place = link_place or place
+        if not place:
+            raise ValueError("Couldn't get the place ID from that. Type it in the Place ID box too.")
+        if not code:
+            raise ValueError("Couldn't find the private server code in that link.")
+        return place, code
+
+
+class AccountDialog(tk.Toplevel):
+    def __init__(self, master, acc=None, title=None):
+        super().__init__(master)
+        acc = acc or {}
+        self.title(title or ("Edit account" if acc else "Add account"))
+        self.resizable(False, False)
+        self.transient(master)
+        dark_titlebar(self)
+        self.result = None
+
+        body = ttk.Frame(self, padding=px(12))
+        body.pack(fill="both", expand=True)
+
+        # the name is always the account's Roblox username (read from the cookie)
+        self.old_name = acc.get("name", "")
+        ttk.Label(body, text="Username").grid(row=0, column=0, sticky="w")
+        self.name = ttk.Label(body, text=self.old_name or "(filled in from the cookie)",
+                              foreground=FG if self.old_name else FG_DIM)
+        self.name.grid(row=0, column=1, columnspan=2, sticky="w", padx=(px(8), px(0)))
+
+        ttk.Label(body, text=".ROBLOSECURITY").grid(row=1, column=0, sticky="w", pady=(px(8), px(0)))
+        self.cookie = ttk.Entry(body, width=60, show="•")
+        self.cookie.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(px(8), px(0)), pady=(px(8), px(0)))
+        self.cookie.insert(0, acc.get("cookie", ""))
+
+        row2 = ttk.Frame(body)
+        row2.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(px(8), px(0)), pady=(px(4), px(0)))
+        self.show = tk.BooleanVar()
+        ttk.Checkbutton(row2, text="Show cookie", variable=self.show,
+                        command=lambda: self.cookie.configure(show="" if self.show.get() else "•")).pack(side="left")
+        ttk.Button(row2, text="Check cookie", command=self.check).pack(side="right")
+
+        self.enabled = tk.BooleanVar(value=acc.get("enabled", True))
+        opts = ttk.Frame(body)
+        opts.grid(row=3, column=1, columnspan=2, sticky="w", padx=(px(8), px(0)), pady=(px(6), px(0)))
+        ttk.Checkbutton(opts, text="Enabled", variable=self.enabled).pack(side="left")
+        self.fullscreen = tk.BooleanVar(value=acc.get("fullscreen", False))
+        ttk.Checkbutton(opts, text="Launch maximized (fills the screen)", variable=self.fullscreen).pack(
+            side="left", padx=(px(18), 0))
+
+        self.game = GameFrame(body, acc.get("place_id"), acc.get("link_code", ""))
+        self.game.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(px(10), px(0)))
+
+        btns = ttk.Frame(body)
+        btns.grid(row=5, column=0, columnspan=3, sticky="e", pady=(px(12), px(0)))
+        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right")
+        ttk.Button(btns, text="Save", command=self.save).pack(side="right", padx=px(6))
+        self.bind("<Escape>", lambda e: self.destroy())
+
+        self.grab_set()
+        self.cookie.focus_set()
+        self.wait_window()
+
+    def check(self):
+        cookie = self.cookie.get().strip()
+        if not cookie:
+            messagebox.showerror("Cookie", "Paste a cookie first.", parent=self)
+            return
+        try:
+            u = get_user(cookie)
+        except Exception as e:
+            messagebox.showerror("Cookie", f"Didn't work: {e}", parent=self)
+            return
+        self.name.configure(text=u["name"], foreground=FG)
+        messagebox.showinfo("Cookie", f"Works - logged in as {u['name']}.", parent=self)
+
+    def save(self):
+        cookie = self.cookie.get().strip()
+        if not cookie:
+            messagebox.showerror("Missing cookie", "Paste the account's .ROBLOSECURITY cookie.", parent=self)
+            return
+        try:
+            place, code = self.game.resolve(cookie)
+        except Exception as e:
+            messagebox.showerror("Game", str(e), parent=self)
+            return
+        try:
+            name = get_user(cookie)["name"]
+        except RuntimeError as e:  # cookie rejected by Roblox
+            messagebox.showerror("Cookie", f"Didn't work: {e}", parent=self)
+            return
+        except Exception:  # no internet right now: keep the old name, fixed on next check
+            name = self.old_name or "account"
+        self.result = {"name": name, "cookie": cookie, "place_id": place,
+                       "link_code": code, "enabled": self.enabled.get(),
+                       "fullscreen": self.fullscreen.get()}
+        self.destroy()
+
+
+# ========================================================================= app
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(APP_TITLE)
+        self.withdraw()  # stay hidden until themed
+        try:
+            self.cfg = load_config()
+        except Exception as e:
+            messagebox.showerror("config.json", f"Couldn't read config.json:\n{e}")
+            sys.exit(1)
+        apply_theme(self)
+        if self.cfg["bubbly"] and _PILImage:
+            apply_bubbly(self)
+        self.deiconify()
+        self.geometry(f"{px(1180)}x{px(720)}")
+        self.minsize(px(800), px(460))
+
+        self.lock = threading.Lock()
+        self.events = queue.Queue()
+        self.status_text = {}
+        self.pids = {}
+        self.engine = None
+        self.presence = {}  # account id -> game / online / offline
+        self.dots = {state: self.make_dot(color) for state, color in self.PRESENCE_COLORS.items()}
+        self.box_off, self.box_on = self.make_checkbox(False), self.make_checkbox(True)
+
+        self.web = None
+        self.build_ui()
+        self.refresh_tree()
+        self.set_running(False)
+        self.after(200, self.drain)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.start_web()
+        self.watcher = PresenceWatcher(self)
+        self.watcher.start()
+
+        if not grab_singleton_mutex():
+            self.write_log("WARNING: Roblox was already open when this app started. Close every Roblox "
+                           "window and reopen this app, or Roblox will only allow one window.")
+        else:
+            self.write_log("Ready. Add your accounts, then press Start.")
+
+    # ---------------------------------------------------------------- layout
+    def build_header(self):
+        """Gradient banner with the app name and live stat pills."""
+        self.header = tk.Canvas(self, height=px(44), highlightthickness=0, bd=0, bg=BG)
+        self.header.pack(fill="x")
+        self.header.bind("<Configure>", lambda e: self.draw_header())
+        self.stats = {"total": 0, "running": 0, "issues": 0}
+
+    def draw_header(self):
+        c = self.header
+        w, h = c.winfo_width(), c.winfo_height()
+        c.delete("all")
+        # soft gradient fading into the background
+        for x in range(0, max(w, 1), px(3)):
+            col = gradient_color(x / max(w, 1))
+            c.create_line(x, 0, x, h - px(4), width=px(3), fill=_mix(BG, col, 0.28))
+        draw_gradient(c, w, px(3), tag="bar")  # neon line on top
+        c.move("bar", 0, h - px(3))
+        mid = (h - px(3)) // 2
+        tid = c.create_text(px(16), mid, anchor="w", text="⚡ Auto Rejoiner", fill=FG,
+                            font=(FONT, 13, "bold"))
+        c.create_text(c.bbox(tid)[2] + px(12), mid + px(1), anchor="w",
+                      text="keeps every alt in game, 24/7", fill="#d6ccff", font=(FONT, 9))
+        # stat pills, right to left
+        x = w - px(14)
+        for label, value, color in [("issues", self.stats["issues"], PINK),
+                                    ("in game", self.stats["running"], GREEN),
+                                    ("accounts", self.stats["total"], CYAN)]:
+            text = f"{value}  {label}"
+            tid = c.create_text(0, 0, text=text, font=(FONT, 9, "bold"), fill=FG, anchor="e")
+            bx1, _, bx2, _ = c.bbox(tid)
+            pw = bx2 - bx1 + px(32)
+            x1 = x - pw
+            self.round_rect(c, x1, mid - px(11), x, mid + px(11), px(11),
+                            fill=_mix(BG, color, 0.22), outline=color)
+            c.create_oval(x1 + px(10), mid - px(3), x1 + px(16), mid + px(3), fill=color, outline="")
+            c.coords(tid, x - px(10), mid)
+            c.tag_raise(tid)
+            x = x1 - px(8)
+
+    @staticmethod
+    def round_rect(c, x1, y1, x2, y2, r, **kw):
+        pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+               x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+        return c.create_polygon(pts, smooth=True, **kw)
+
+    def update_stats(self):
+        accs = self.snapshot_accounts()
+        texts = [self.status_text.get(a["id"], "") for a in accs if a["enabled"]]
+        new = {"total": len(accs),
+               "running": sum(1 for a in accs if self.presence.get(a["id"]) == "game"),
+               "issues": sum(1 for t in texts if status_tag(t) == "bad")}
+        if new != self.stats:
+            self.stats = new
+            self.draw_header()
+
+    def build_ui(self):
+        self.build_header()
+
+        top = ttk.Frame(self, padding=(px(14), px(8), px(14), px(0)))
+        top.pack(fill="x")
+        self.add_btn = ttk.Button(top, text="＋  Add  ▾", command=self.show_add_menu)
+        self.add_btn.pack(side="left")
+        self.add_menu = tk.Menu(self, tearoff=0, bg=CARD, fg=FG, activebackground=SELECT,
+                                activeforeground=FG, bd=0, font=(FONT, 9))
+        self.add_menu.add_command(label="🍪  Add with cookie", command=self.add)
+        self.add_menu.add_command(label="🌐  Log in with browser", command=self.add_via_browser)
+        gap = (px(6), 0)  # same space between every toolbar item
+        for text, cmd in [("✎  Edit", self.edit), ("✕  Remove", self.remove),
+                          ("⏻  On / Off", self.toggle), ("🌐  Browser", self.open_browser),
+                          ("☑  Select all", self.select_all),
+                          ("⟳  Rejoin selected", self.rejoin_selected)]:
+            ttk.Button(top, text=text, command=cmd).pack(side="left", padx=gap)
+        self.hide_names = tk.BooleanVar(value=self.cfg["hide_usernames"])
+        # drawn checkbox (full size on any DPI, real checkmark like Account Manager)
+        hide = tk.Label(top, text="  Hide Usernames", font=(FONT, 9), bg=BG, fg=FG, compound="left",
+                        image=self.box_on if self.hide_names.get() else self.box_off, cursor="hand2")
+        hide.pack(side="left", padx=(px(12), 0))
+
+        def flip_hide(_e=None):
+            self.hide_names.set(not self.hide_names.get())
+            hide.configure(image=self.box_on if self.hide_names.get() else self.box_off)
+            self.toggle_hide_names()
+
+        hide.bind("<Button-1>", flip_hide)
+
+        self.stop_btn = ttk.Button(top, text="■  Stop", command=self.stop, state="disabled",
+                                   style="Danger.TButton")
+        # packed "before" the left buttons so Start/Stop always get their space first
+        self.stop_btn.pack(side="right", before=self.add_btn)
+        self.start_btn = ttk.Button(top, text="▶  Start", command=self.start, style="Accent.TButton")
+        self.start_btn.pack(side="right", padx=(0, px(6)), before=self.add_btn)
+        ttk.Button(top, text="☠  Kill all", command=self.kill_all, style="Danger.TButton").pack(
+            side="right", padx=(0, px(6)), before=self.add_btn)
+
+        # footer goes in first so it stays visible when the window is small
+        foot = tk.Frame(self, bg=BG)
+        foot.pack(side="bottom", fill="x", padx=px(14), pady=(px(0), px(8)))
+        self.dot = tk.Label(foot, text="●", bg=BG, fg=FG_DIM, font=(FONT, 11))
+        self.dot.pack(side="left")
+        self.bar = tk.Label(foot, text="idle", bg=BG, fg=FG_DIM, font=(FONT, 9), anchor="w")
+        self.bar.pack(side="left", padx=(px(4), px(0)))
+        # settings live behind the gear (bottom right)
+        self.bubbly_var = tk.BooleanVar(value=self.cfg["bubbly"])
+        self.delay = tk.IntVar(value=self.cfg["settings"]["seconds_between_launches"])
+        self.interval = tk.IntVar(value=self.cfg["settings"]["check_interval_sec"])
+        self.settings_win = None
+        ttk.Style(self).configure("Icon.TButton", font=(FONT, 13), padding=(px(8), px(0)))
+        try:
+            self.gear_img = gear_image(px(22)) if _PILImage else None
+        except Exception:
+            self.gear_img = None
+        gear = {"image": self.gear_img} if self.gear_img else {"text": "⚙"}
+        ttk.Button(foot, style="Icon.TButton", command=self.open_settings, cursor="hand2",
+                   **gear).pack(side="right")
+        self.pulse_on = False
+
+        # activity log card
+        log_outer, log_card = make_card(self)
+        log_outer.pack(side="bottom", fill="x", padx=px(14), pady=(px(0), px(10)))
+        tk.Label(log_card, text="✦ ACTIVITY", bg=CARD, fg=ACCENT_HOVER,
+                 font=(FONT, 9, "bold")).pack(anchor="w", padx=px(12), pady=(px(8), px(2)))
+        log_wrap = tk.Frame(log_card, bg=CARD)
+        log_wrap.pack(fill="x", padx=px(2), pady=(px(0), px(6)))
+        self.log_box = tk.Text(log_wrap, height=8, state="disabled", font=("Cascadia Mono", 9),
+                               bg=CARD, fg="#e6e9f5", insertbackground=FG, relief="flat",
+                               bd=0, highlightthickness=0, selectbackground=SELECT,
+                               padx=px(10), pady=px(4), wrap="word")
+        log_sb = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log_box.yview)
+        self.log_box.configure(yscrollcommand=log_sb.set)
+        log_sb.pack(side="right", fill="y")
+        self.log_box.pack(side="left", fill="x", expand=True)
+        self.log_box.tag_configure("time", foreground="#6b7a9e")
+        self.log_box.tag_configure("name", foreground=CYAN, font=("Cascadia Mono", 9, "bold"))
+        self.log_box.tag_configure("good", foreground=GREEN)
+        self.log_box.tag_configure("warn", foreground=YELLOW)
+        self.log_box.tag_configure("bad", foreground=PINK)
+
+        # accounts card
+        cols = ("on", "name", "game", "server", "status", "pid")
+        card_outer, card = make_card(self)
+        card_outer.pack(fill="both", expand=True, padx=px(14), pady=px(8))
+        title_row = tk.Frame(card, bg=CARD)
+        title_row.pack(fill="x", padx=px(12), pady=(px(8), px(0)))
+        tk.Label(title_row, text="✦ ACCOUNTS", bg=CARD, fg=ACCENT_HOVER,
+                 font=(FONT, 9, "bold")).pack(side="left")
+        tk.Label(title_row, text="drag to reorder  ·  Ctrl+↑/↓  ·  top launches first", bg=CARD,
+                 fg="#5b6785", font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
+        # legend for the presence dots (right side)
+        for state, label in reversed([("game", "in game"), ("online", "online")]):
+            tk.Label(title_row, text=label, bg=CARD, fg=FG_DIM,
+                     font=(FONT, 8)).pack(side="right", padx=(px(0), px(8)))
+            tk.Label(title_row, text="●", bg=CARD, fg=self.PRESENCE_COLORS[state],
+                     font=(FONT, 9)).pack(side="right")
+        frame = tk.Frame(card, bg=CARD)
+        frame.pack(fill="both", expand=True, padx=px(4), pady=(px(0), px(6)))
+        self.tree = ttk.Treeview(frame, columns=cols, show="tree headings", selectmode="extended",
+                                 cursor="hand2")  # rows can be grabbed and dragged
+        self.tree.heading("#0", text="ONLINE", anchor="w")
+        self.tree.column("#0", width=px(70), minwidth=px(70), stretch=False)
+        for c, text, w, anchor in [("on", "", 40, "center"), ("name", "ACCOUNT", 160, "w"),
+                                   ("game", "GAME", 210, "w"), ("server", "SERVER", 120, "w"),
+                                   ("status", "STATUS", 300, "w"),
+                                   ("pid", "PID", 70, "center")]:
+            self.tree.heading(c, text=text, anchor=anchor)
+            self.tree.column(c, width=px(w), anchor=anchor, stretch=(c in ("game", "status")))
+        self.tree.tag_configure("alt", background=ROW_ALT)
+        for tag, color in [("good", GREEN), ("warn", YELLOW), ("bad", PINK), ("idle", FG_DIM)]:
+            self.tree.tag_configure(tag, foreground=color)
+        sy = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sy.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        sy.pack(side="right", fill="y")
+        self.tree.bind("<Double-1>", lambda e: self.edit())
+        self.tree.bind("<Delete>", lambda e: self.remove())
+        self.tree.bind("<Control-a>", lambda e: (self.select_all(), "break")[1])
+        # drag rows to reorder (also Ctrl+Up / Ctrl+Down)
+        self.drag = None
+        self.tree.bind("<ButtonPress-1>", self.drag_start, add="+")
+        self.tree.bind("<B1-Motion>", self.drag_motion)
+        self.tree.bind("<ButtonRelease-1>", self.drag_end, add="+")
+        self.tree.bind("<Control-Up>", lambda e: (self.move_selected(-1), "break")[1])
+        self.tree.bind("<Control-Down>", lambda e: (self.move_selected(1), "break")[1])
+
+    # ------------------------------------------------------------ reordering
+    def drag_start(self, e):
+        row = self.tree.identify_row(e.y)
+        modifier = e.state & 0x0005  # Shift / Ctrl clicks are for selecting
+        # "tree" = the presence-dot column, "cell" = any other column: both start a drag
+        if row and not modifier and self.tree.identify_region(e.x, e.y) in ("cell", "tree"):
+            self.drag = {"row": row, "moved": False}
+        else:
+            self.drag = None
+
+    def drag_motion(self, e):
+        if not self.drag:
+            return None  # let the normal drag-select happen
+        target = self.tree.identify_row(e.y)
+        if not target:
+            # dragged above/below the rows: pin to the first/last spot
+            kids = self.tree.get_children()
+            if not kids:
+                return "break"
+            target = kids[0] if e.y < self.tree.bbox(kids[0])[1] else kids[-1]
+        sel = list(self.tree.selection())
+        rows = sel if self.drag["row"] in sel else [self.drag["row"]]
+        if target in rows:
+            return "break"
+        kids = list(self.tree.get_children())
+        new_index = kids.index(target)
+        for r in rows:
+            self.tree.move(r, "", new_index)
+        if not self.drag["moved"]:
+            self.drag["moved"] = True
+            self.tree.configure(cursor="sb_v_double_arrow")
+        return "break"
+
+    def drag_end(self, e):
+        drag, self.drag = self.drag, None
+        if drag and drag["moved"]:
+            self.tree.configure(cursor="hand2")
+            self.save_order()
+
+    def move_selected(self, step):
+        sel = list(self.tree.selection())
+        if not sel:
+            return
+        kids = list(self.tree.get_children())
+        idx = sorted(kids.index(s) for s in sel)
+        if (step < 0 and idx[0] == 0) or (step > 0 and idx[-1] == len(kids) - 1):
+            return
+        for i in (idx if step < 0 else reversed(idx)):
+            self.tree.move(kids[i], "", i + step)
+        self.tree.see(kids[idx[0] if step < 0 else idx[-1]])
+        self.save_order()
+
+    def save_order(self):
+        """Store the list's current order (it's also the launch order)."""
+        order = {iid: n for n, iid in enumerate(self.tree.get_children())}
+        with self.lock:
+            self.cfg["accounts"].sort(key=lambda a: order.get(a["id"], len(order)))
+        self.persist()  # also redraws the row stripes
+
+    def pulse(self):
+        """Blink the LIVE dot while running."""
+        if not self.engine:
+            self.dot.configure(fg=FG_DIM)
+            return
+        self.pulse_on = not self.pulse_on
+        self.dot.configure(fg=GREEN if self.pulse_on else "#1f6f55")
+        self.after(700, self.pulse)
+
+    # ------------------------------------------------------- shared w/ engine
+    def snapshot_accounts(self):
+        with self.lock:
+            return [dict(a) for a in self.cfg["accounts"]]
+
+    def get_settings(self):
+        with self.lock:
+            return dict(self.cfg["settings"])
+
+    def patterns(self):
+        return [re.compile(p, re.IGNORECASE) for p in self.cfg["disconnect_patterns"]]
+
+    def post(self, *event):
+        self.events.put(event)
+
+    def drain(self):
+        try:
+            while True:
+                ev = self.events.get_nowait()
+                if ev[0] == "status":
+                    _, acc_id, text, pid = ev
+                    if not self.engine:
+                        continue  # auto-rejoin is off: statuses stay Idle
+                    self.status_text[acc_id] = text
+                    if pid != "keep":
+                        self.pids[acc_id] = pid
+                    self.update_row(acc_id)
+                elif ev[0] == "log":
+                    _, text, name = ev
+                    self.write_log(text, name)
+                elif ev[0] == "game_name":
+                    _, place, name = ev
+                    with self.lock:
+                        self.cfg["game_names"][place] = name
+                    self.persist()  # saved, and the list redraws with the name
+                elif ev[0] == "rename":
+                    _, acc_id, name = ev
+                    with self.lock:
+                        a = self.find(acc_id)
+                        old = a and a["name"]
+                        if a:
+                            a["name"] = name
+                    if old and old != name:
+                        self.persist()
+                elif ev[0] == "browser_login":
+                    _, acc_id, got = ev
+                    # opens a dialog: run it outside this loop so events keep flowing
+                    self.after(0, lambda a=acc_id, g=got: self.finish_browser_login(a, g))
+                elif ev[0] == "presence":
+                    _, acc_id, state = ev
+                    self.presence[acc_id] = state
+                    if self.tree.exists(acc_id):
+                        self.tree.item(acc_id, image=self.dots[state])
+                    self.update_stats()
+        except queue.Empty:
+            pass
+        if self.engine and not self.engine.is_alive():
+            self.engine = None
+            self.set_running(False)
+            self.reset_statuses()
+        self.after(200, self.drain)
+
+    # ------------------------------------------------------------------- view
+    def shown_name(self, name):
+        """The name to show on screen: 'Account 3' instead of the username when hidden."""
+        if not name or not self.cfg.get("hide_usernames"):
+            return name
+        for i, a in enumerate(self.snapshot_accounts()):
+            if a["name"] == name:
+                return f"Account {i + 1}"
+        return "Account"
+
+    def toggle_hide_names(self):
+        with self.lock:
+            self.cfg["hide_usernames"] = self.hide_names.get()
+        self.persist()  # redraws the list
+
+    def write_log(self, text, name=None):
+        name = self.shown_name(name)
+        stamp = time.strftime('%H:%M:%S')
+        if self.web:
+            self.web.add_log(stamp, name, text, log_tag(text))
+        box = self.log_box
+        box.configure(state="normal")
+        box.insert("end", f"{stamp}  ", "time")
+        if name:
+            box.insert("end", f"{name}  ", "name")
+        box.insert("end", f"{text}\n", log_tag(text))
+        box.see("end")
+        box.configure(state="disabled")
+
+    def game_label(self, a):
+        if not a.get("place_id"):
+            return "(none)"
+        # the game's name once it's been looked up (place ID until then)
+        return self.cfg["game_names"].get(str(a["place_id"])) or a["place_id"]
+
+    @staticmethod
+    def server_label(a):
+        if not a.get("place_id"):
+            return ""
+        return "Private server" if a.get("link_code") else "Public"
+
+    def fetch_game_names(self):
+        """Look up names for games not seen before, in the background (once each)."""
+        if not hasattr(self, "names_asked"):
+            self.names_asked = set()
+        todo = {str(a["place_id"]) for a in self.snapshot_accounts() if a.get("place_id")}
+        todo -= set(self.cfg["game_names"]) | self.names_asked
+        if not todo:
+            return
+        self.names_asked |= todo
+
+        def worker():
+            for place in todo:
+                try:
+                    self.post("game_name", place, fetch_game_name(place))
+                except Exception:
+                    self.names_asked.discard(place)  # try again next time the list redraws
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    STATUS_ICON = {"good": "●", "warn": "◐", "bad": "▲", "idle": "○"}
+    PRESENCE_COLORS = {"game": "#22c55e", "online": "#3b82f6", "offline": None}
+
+    def make_dot(self, color):
+        """Small round dot image for the first column (blank = offline)."""
+        size, d = px(16), px(10)
+        img = tk.PhotoImage(width=size, height=size)
+        if color:
+            c = (size - 1) / 2
+            r = d / 2
+            for y in range(size):
+                for x in range(size):
+                    if (x - c) ** 2 + (y - c) ** 2 <= r * r:
+                        img.put(color, (x, y))
+        return img
+
+    def make_checkbox(self, checked):
+        """Checkbox image: dark box, or violet box with a white checkmark."""
+        n = px(16)
+        if BUBBLY:  # smooth rounded box + checkmark
+            ss = 4
+            fill, edge = (ACCENT, ACCENT_HOVER) if checked else (FIELD, "#4a5a80")
+            img = _PILImage.new("RGBA", (n * ss, n * ss), (0, 0, 0, 0))
+            d = _PILDraw.Draw(img)
+            d.rounded_rectangle((0, 0, n * ss - 1, n * ss - 1), radius=n * ss * 0.32,
+                                fill=fill, outline=edge, width=ss)
+            if checked:
+                d.line([(n * ss * x, n * ss * y) for x, y in ((0.25, 0.52), (0.43, 0.70), (0.76, 0.32))],
+                       fill="#ffffff", width=max(ss, round(n * ss / 8)), joint="curve")
+            return _PILTk.PhotoImage(img.resize((n, n), _PILImage.LANCZOS))
+        img = tk.PhotoImage(width=n, height=n)
+        fill, edge = (ACCENT, ACCENT_HOVER) if checked else (FIELD, "#4a5a80")
+        img.put(fill, to=(0, 0, n, n))
+        for i in range(n):  # 1px border
+            for x, y in ((i, 0), (i, n - 1), (0, i), (n - 1, i)):
+                img.put(edge, (x, y))
+        if checked:  # two strokes: down-right, then up-right
+            pts = [(0.24, 0.52), (0.42, 0.70), (0.78, 0.30)]
+            w = max(1, round(n / 9))
+            for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+                steps = n * 2
+                for k in range(steps + 1):
+                    x = (x1 + (x2 - x1) * k / steps) * n
+                    y = (y1 + (y2 - y1) * k / steps) * n
+                    for dx in range(w):
+                        for dy in range(w):
+                            xi, yi = int(x) + dx, int(y) + dy
+                            if 0 < xi < n - 1 and 0 < yi < n - 1:
+                                img.put("#ffffff", (xi, yi))
+        return img
+
+    def presence_dot(self, acc_id):
+        return self.dots[self.presence.get(acc_id, "offline")]
+
+    def row_status(self, a):
+        return self.status_text.get(a["id"], "Idle" if a["enabled"] else "Disabled")
+
+    def row_values(self, a):
+        status = self.row_status(a)
+        return ("✓" if a["enabled"] else "", self.shown_name(a["name"]), self.game_label(a), self.server_label(a),
+                f"{self.STATUS_ICON[status_tag(status)]}  {status}",
+                self.pids.get(a["id"]) or "")
+
+    def row_tags(self, a, index):
+        tags = [status_tag(self.row_status(a))]
+        if index % 2:
+            tags.append("alt")
+        return tags
+
+    def refresh_tree(self):
+        sel = set(self.tree.selection())
+        self.tree.delete(*self.tree.get_children())
+        for i, a in enumerate(self.snapshot_accounts()):
+            self.tree.insert("", "end", iid=a["id"], values=self.row_values(a),
+                             tags=self.row_tags(a, i), image=self.presence_dot(a["id"]))
+        self.tree.selection_set([i for i in sel if self.tree.exists(i)])
+        self.update_stats()
+        self.fetch_game_names()
+
+    def update_row(self, acc_id):
+        if not self.tree.exists(acc_id):
+            return
+        for i, a in enumerate(self.snapshot_accounts()):
+            if a["id"] == acc_id:
+                self.tree.item(acc_id, values=self.row_values(a), tags=self.row_tags(a, i))
+        self.update_stats()
+
+    def select_all(self):
+        self.tree.selection_set(self.tree.get_children())
+        self.tree.focus_set()
+
+    def selected(self, need_one=False):
+        sel = list(self.tree.selection())
+        if not sel:
+            messagebox.showinfo(APP_TITLE, "Select an account first.", parent=self)
+            return []
+        if need_one and len(sel) > 1:
+            sel = sel[:1]
+        return sel
+
+    def find(self, acc_id):
+        for a in self.cfg["accounts"]:
+            if a["id"] == acc_id:
+                return a
+        return None
+
+    def persist(self):
+        with self.lock:
+            save_config(self.cfg)
+        self.refresh_tree()
+
+    # ---------------------------------------------------------------- actions
+    def show_add_menu(self):
+        b = self.add_btn
+        self.add_menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+
+    def add(self, prefill=None, acc_id=None):
+        dlg = AccountDialog(self, prefill, title="Add account" if prefill else None)
+        if dlg.result:
+            with self.lock:
+                self.cfg["accounts"].append({"id": acc_id or uuid.uuid4().hex[:8], **dlg.result})
+            self.persist()
+            self.write_log("Added.", dlg.result["name"])
+            self.watcher.wake.set()  # show its dot right away
+            return True
+        return False
+
+    def add_via_browser(self):
+        """Log in on roblox.com in a fresh Chrome window; the account is picked up
+        automatically once you're logged in."""
+        acc_id = uuid.uuid4().hex[:8]  # the new account keeps this browser profile
+        self.write_log("Opening the Roblox login page - log in there and the account "
+                       "will be added. Close that window to cancel.")
+
+        def worker():
+            try:
+                got = login_with_browser(acc_id, self.watcher.stop_evt)
+            except Exception as e:
+                got = None
+                self.post("log", f"Couldn't open browser for login: {e}", None)
+            self.post("browser_login", acc_id, got)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def finish_browser_login(self, acc_id, got):
+        if not got:
+            remove_browser_profile(acc_id)
+            self.write_log("Browser login cancelled (window closed before logging in).")
+            return
+        cookie, name = got
+        if any(a["cookie"] == cookie or a["name"].lower() == name.lower()
+               for a in self.snapshot_accounts()):
+            if not messagebox.askyesno(APP_TITLE, f"{name} is already in the list. Add it again?",
+                                       parent=self):
+                remove_browser_profile(acc_id)
+                return
+        self.write_log("Logged in - pick its game and save.", name)
+        self.deiconify()
+        self.lift()
+        if not self.add({"name": name, "cookie": cookie, "enabled": True}, acc_id):
+            remove_browser_profile(acc_id)
+            self.write_log("Not added (cancelled).", name)
+
+    def edit(self):
+        sel = self.selected(need_one=True)
+        if not sel:
+            return
+        with self.lock:
+            acc = dict(self.find(sel[0]))
+        dlg = AccountDialog(self, acc)
+        if not dlg.result:
+            return
+        with self.lock:
+            self.find(sel[0]).update(dlg.result)
+        self.persist()
+        self.watcher.wake.set()
+        if self.engine and (acc["place_id"], acc["link_code"]) != (dlg.result["place_id"], dlg.result["link_code"]):
+            self.write_log(f"[{dlg.result['name']}] New game saved. Click 'Rejoin selected' to switch now.")
+
+    def remove(self):
+        sel = self.selected()
+        if not sel:
+            return
+        if not messagebox.askyesno(APP_TITLE, f"Remove {len(sel)} account(s)? Their windows stay open.", parent=self):
+            return
+        with self.lock:
+            self.cfg["accounts"] = [a for a in self.cfg["accounts"] if a["id"] not in sel]
+        self.persist()
+        for i in sel:  # their saved browser logins go too
+            threading.Thread(target=remove_browser_profile, args=(i,), daemon=True).start()
+
+    def open_browser(self):
+        """Open Chrome logged in as each selected account (like Account Manager)."""
+        sel = self.selected()
+        if not sel:
+            return
+        with self.lock:
+            accs = [dict(self.find(i)) for i in sel]
+
+        def worker():
+            for acc in accs:
+                try:
+                    open_browser_as(acc)
+                    self.post("log", "Opened browser (don't press Log Out there - it would "
+                                     "sign this account out of the rejoiner too).", acc["name"])
+                except Exception as e:
+                    self.post("log", f"Couldn't open browser: {e}", acc["name"])
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def toggle(self):
+        sel = self.selected()
+        if not sel:
+            return
+        with self.lock:
+            for i in sel:
+                a = self.find(i)
+                a["enabled"] = not a["enabled"]
+                if a["enabled"]:
+                    self.status_text.pop(i, None)
+                else:
+                    self.status_text[i] = "Disabled (window left open)"
+        self.persist()
+
+    def open_settings(self):
+        """Small settings window behind the gear button."""
+        if self.settings_win and self.settings_win.winfo_exists():
+            self.settings_win.lift()
+            return
+        win = self.settings_win = tk.Toplevel(self)
+        win.title("Settings")
+        win.resizable(False, False)
+        win.transient(self)
+        dark_titlebar(win)
+        body = ttk.Frame(win, padding=px(16))
+        body.pack(fill="both", expand=True)
+
+        def row(r, label, hint, var, lo, hi, save):
+            ttk.Label(body, text=label).grid(row=r * 2, column=0, sticky="w", pady=(px(8) if r else 0, 0))
+            sb = ttk.Spinbox(body, from_=lo, to=hi, width=6, textvariable=var, command=save)
+            sb.grid(row=r * 2, column=1, sticky="e", padx=(px(16), 0), pady=(px(8) if r else 0, 0))
+            sb.bind("<FocusOut>", lambda e: save())
+            sb.bind("<Return>", lambda e: save())
+            ttk.Label(body, text=hint, foreground=FG_DIM, font=(FONT, 8)).grid(
+                row=r * 2 + 1, column=0, columnspan=2, sticky="w")
+
+        row(0, "⏱  Check every (seconds)", "How often auto-rejoin checks each window.",
+            self.interval, 5, 300, self.save_interval)
+        row(1, "🚀  Launch gap (seconds)", "Wait between launching one account and the next.",
+            self.delay, 1, 120, self.save_delay)
+
+        bub = tk.Label(body, text="  ✨ Bubbly look", font=(FONT, 9), bg=BG, fg=FG, compound="left",
+                       image=self.box_on if self.bubbly_var.get() else self.box_off, cursor="hand2")
+        bub.grid(row=4, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
+        ttk.Label(body, text="Rounded buttons and cards. Takes effect after reopening the app.",
+                  foreground=FG_DIM, font=(FONT, 8)).grid(row=5, column=0, columnspan=2, sticky="w")
+
+        def flip_bubbly(_e=None):
+            self.bubbly_var.set(not self.bubbly_var.get())
+            bub.configure(image=self.box_on if self.bubbly_var.get() else self.box_off)
+            with self.lock:
+                self.cfg["bubbly"] = self.bubbly_var.get()
+            self.persist()
+
+        bub.bind("<Button-1>", flip_bubbly)
+
+        def close():
+            self.save_interval()
+            self.save_delay()
+            win.destroy()
+
+        ttk.Label(body, text="📱  Phone view").grid(row=6, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Button(body, text="Show link", command=self.show_phone_link).grid(
+            row=6, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
+        ttk.Label(body, text="Watch the log from your phone (same Wi-Fi).",
+                  foreground=FG_DIM, font=(FONT, 8)).grid(row=7, column=0, columnspan=2, sticky="w")
+
+        ttk.Button(body, text="Done", command=close).grid(row=8, column=0, columnspan=2,
+                                                          sticky="e", pady=(px(16), 0))
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Escape>", lambda e: close())
+        win.update_idletasks()  # open it near the gear (bottom right of the app)
+        x = self.winfo_rootx() + self.winfo_width() - win.winfo_reqwidth() - px(20)
+        y = self.winfo_rooty() + self.winfo_height() - win.winfo_reqheight() - px(60)
+        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+
+    def save_delay(self):
+        try:
+            v = max(1, min(120, int(self.delay.get())))
+        except (tk.TclError, ValueError):
+            return
+        with self.lock:
+            self.cfg["settings"]["seconds_between_launches"] = v
+        self.persist()
+
+    def save_interval(self):
+        try:
+            v = max(5, min(300, int(self.interval.get())))
+        except (tk.TclError, ValueError):
+            return
+        with self.lock:
+            self.cfg["settings"]["check_interval_sec"] = v
+        self.persist()
+
+    def start(self):
+        if not any(a["enabled"] for a in self.snapshot_accounts()):
+            messagebox.showinfo(APP_TITLE, "Add at least one enabled account first.", parent=self)
+            return
+        if getattr(self, "oneshot", None) and self.oneshot.is_alive():
+            messagebox.showinfo(APP_TITLE, "Still rejoining the selected accounts - press Start "
+                                           "again once that's done.", parent=self)
+            return
+        self.fix_launch_record("They'll be rejoined right after.")
+        self.engine = Engine(self)
+        self.engine.start()
+        self.set_running(True)
+
+    def kill_all(self):
+        """Close every Roblox window and background process."""
+        procs = _roblox_procs()
+        if not procs:
+            self.write_log("No Roblox windows are open.")
+            return
+        games = sum(1 for p in procs if not _idle_tray(p))
+        msg = f"Close all {games} Roblox window(s)"
+        if len(procs) > games:
+            msg += f" and {len(procs) - games} background tray process(es)"
+        msg += "?"
+        if self.engine:
+            msg += "\n\nAuto-rejoin will be stopped too, or it would just open them again."
+        if not messagebox.askyesno(APP_TITLE, msg, parent=self):
+            return
+        if self.engine:
+            self.stop()
+        for p in procs:
+            if p["tray"]:
+                try:
+                    _remove_tray_icons(p["pid"])  # no ghost tray icons left behind
+                except Exception:
+                    pass
+            kill(p["pid"])
+        self.write_log(f"Killed all Roblox instances ({len(procs)} process(es)).")
+
+    def fix_launch_record(self, after):
+        """If Roblox's launch record is broken, offer to close every Roblox window to reset it."""
+        try:
+            stale = stale_tray_record()
+        except Exception:
+            stale = False
+        if stale and messagebox.askyesno(
+                APP_TITLE, "Roblox's launch record is broken (a Roblox tray process was closed while "
+                           "games were open), so new Roblox windows would close right after opening.\n\n"
+                           f"Close ALL Roblox windows now to reset it? {after}", parent=self):
+            for p in _roblox_procs():
+                kill(p["pid"])
+            self.write_log("Closed all Roblox windows to reset Roblox's launch record.")
+            time.sleep(2)
+
+    def stop(self):
+        if self.engine:
+            self.engine.stop_evt.set()
+            self.write_log("Stopping... (finishes the current launch first)")
+            self.stop_btn.configure(state="disabled")
+
+    def reset_statuses(self):
+        """Auto-rejoin is off: nothing is being watched, so every account shows Idle
+        (or Disabled) with no PID, instead of whatever it said last."""
+        self.status_text.clear()
+        self.pids.clear()
+        self.refresh_tree()
+
+    def set_running(self, running):
+        self.start_btn.configure(state="disabled" if running else "normal")
+        self.stop_btn.configure(state="normal" if running else "disabled")
+        secs = self.get_settings()["check_interval_sec"]
+        if running:
+            self.bar.configure(fg=FG, text=f"LIVE  ·  scanning every {secs}s for crashes, disconnects, "
+                                           "error codes, frozen windows & home-screen idlers")
+            self.pulse()
+        else:
+            self.bar.configure(fg=FG_DIM, text="idle  ·  hit Start to send it 🚀")
+            self.dot.configure(fg=FG_DIM)
+
+    def rejoin_selected(self):
+        sel = self.selected()
+        if not sel:
+            return
+        if self.engine:  # auto-rejoin is on: let it do it, so it keeps watching them
+            for i in sel:
+                self.engine.cmds.put(("rejoin", i))
+            self.write_log(f"Rejoin queued for {len(sel)} account(s).")
+            return
+        # auto-rejoin is off: just launch the selected games, nothing else is turned on
+        if getattr(self, "oneshot", None) and self.oneshot.is_alive():
+            self.write_log("Still launching the last batch - wait for it to finish.")
+            return
+        with self.lock:
+            accs = [dict(self.find(i)) for i in sel]
+        gap = self.get_settings()["seconds_between_launches"]
+        self.write_log(f"Launching {len(accs)} selected account(s).")
+
+        def worker():
+            for n, acc in enumerate(accs):
+                try:
+                    quick_launch(acc)
+                    self.post("log", "Launched.", acc["name"])
+                except Exception as e:
+                    self.post("log", f"Couldn't launch: {e}", acc["name"])
+                if n < len(accs) - 1:
+                    time.sleep(max(gap, 5))  # give each client time to start
+
+        self.oneshot = threading.Thread(target=worker, daemon=True)
+        self.oneshot.start()
+
+    # ------------------------------------------------------------- phone view
+    def start_web(self):
+        w = self.cfg["web"]
+        if not w.get("enabled", False):
+            return
+        self.persist()  # saves the generated key so the phone link stays the same
+        self.web = WebView(self, int(w.get("port", 8765)), w["key"])
+        try:
+            self.web.start()
+        except OSError as e:
+            self.web = None
+            self.write_log(f"Couldn't start the phone view on port {w.get('port')}: {e}")
+            return
+        self.write_log("Phone view is on - the link is in ⚙ Settings (same Wi-Fi only).")
+
+    def show_phone_link(self):
+        if not self.web:
+            if self.cfg["web"].get("enabled"):
+                messagebox.showinfo(APP_TITLE, "The phone view couldn't start - the activity log "
+                                               "says why.", parent=self)
+                return
+            if not messagebox.askyesno(APP_TITLE, "Turn on the phone view?\n\nIt lets a phone on the "
+                                                  "same Wi-Fi see account names, statuses and the log "
+                                                  "(never cookies), using a private link.", parent=self):
+                return
+            with self.lock:
+                self.cfg["web"]["enabled"] = True
+            self.start_web()
+            if not self.web:
+                return
+        url = self.web.url()
+        self.clipboard_clear()
+        self.clipboard_append(url)
+        messagebox.showinfo(APP_TITLE, "Open this on your phone (it must be on the same Wi-Fi as this PC):"
+                                       f"\n\n{url}\n\nCopied to the clipboard. Anyone with this link on your "
+                                       "network can see account names and the log (never cookies). "
+                                       "If it won't load, allow Python through Windows Firewall on "
+                                       "private networks.", parent=self)
+
+    def on_close(self):
+        if self.engine:
+            if not messagebox.askyesno(APP_TITLE, "Stop watching and quit?\nRoblox windows stay open, "
+                                                  "but crashed ones won't rejoin.", parent=self):
+                return
+            self.engine.stop_evt.set()
+        self.watcher.stop_evt.set()
+        self.watcher.wake.set()
+        if self.web:
+            self.web.stop()
+        self.destroy()
+
+
+if __name__ == "__main__":
+    if os.name != "nt":
+        print("This only runs on Windows.")
+        sys.exit(1)
+    enable_dpi_awareness()
+    # own taskbar identity, so Windows shows the window's feather icon instead of pythonw's
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RobloxAutoRejoiner")
+    except (AttributeError, OSError):
+        pass
+    App().mainloop()
