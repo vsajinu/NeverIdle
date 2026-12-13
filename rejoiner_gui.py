@@ -68,6 +68,7 @@ DEFAULT_SETTINGS = {
     "launch_timeout_sec": 90,
     "min_seconds_between_rejoins": 20,
     "join_timeout_sec": 150,  # launched but never got into a game -> rejoin
+    "log_keep_days": 7,       # activity log history older than this is deleted
 }
 # The client logs "setStage: (stage:X)". UGCGame = in a game; LuaApp = sitting in the
 # Roblox app (home page / For you / Charts) instead of a game.
@@ -135,28 +136,12 @@ GREEN = "#34d399"
 YELLOW = "#fbbf24"
 RED = "#f87171"
 FONT = "Segoe UI"
-GRADIENT = (ACCENT, PINK, CYAN)
 
 
 def _mix(c1, c2, t):
     a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
     b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
     return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
-
-
-def gradient_color(t, stops=GRADIENT):
-    """Color at position t (0..1) along a multi-stop gradient."""
-    t = max(0.0, min(1.0, t))
-    seg = t * (len(stops) - 1)
-    i = min(int(seg), len(stops) - 2)
-    return _mix(stops[i], stops[i + 1], seg - i)
-
-
-def draw_gradient(canvas, width, height, tag="grad"):
-    canvas.delete(tag)
-    for x in range(0, max(width, 1), px(2)):
-        canvas.create_line(x, 0, x, height, width=px(2), fill=gradient_color(x / max(width, 1)), tags=tag)
-    canvas.tag_lower(tag)
 
 
 SCALE = 1.0  # screen DPI / 96, set once the window exists
@@ -313,8 +298,10 @@ class DarkMenu:
         win.focus_force()
 
 
-APP_ID = "RobloxAutoRejoiner"  # Windows taskbar identity (groups and pins the app)
-APP_ICON = HERE / "feather.ico"
+APP_ID = "AutoRejoiner.App.2"  # Windows taskbar identity (groups and pins the app).
+# Changing it makes Windows forget icons it cached for the old one (it kept the old feather).
+APP_ICON = HERE / "logo.ico"        # window, taskbar and pinned icon
+APP_LOGO = HERE / "logo-icon.png"   # same logo as an image (phone page icon)
 
 
 def taskbar_identity(win):
@@ -391,15 +378,113 @@ def status_tag(text):
     return "idle"
 
 
-def log_tag(text):
+BLUE = "#60a5fa"
+# level -> (label, color). Shown as "● SUCCESS" etc. in the activity log.
+LOG_LEVELS = {"success": ("SUCCESS", GREEN), "info": ("INFO", BLUE), "warning": ("WARNING", YELLOW),
+              "error": ("ERROR", RED), "retry": ("RETRY", ACCENT_HOVER)}
+ACTIVITY_DIR = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "RobloxAutoRejoiner" / "activity"
+
+
+def log_level(text):
+    """Best guess at a message's level, for messages that don't say."""
     t = text.lower()
-    if any(k in t for k in ("all good", "joined", "already in game", "internet is back", "ready", "started")):
-        return "good"
-    if any(k in t for k in ("expired", "failed", "couldn't", "warning", "no internet")):
-        return "bad"
-    if any(k in t for k in ("rejoin", "closed", "disconnect", "frozen", "stopp")):
-        return "warn"
-    return ""
+    if any(k in t for k in ("retrying", "rejoining", "rejoin queued")):
+        return "retry"
+    if any(k in t for k in ("couldn't", "failed", "expired", "disconnected", "crashed", "kicked",
+                            "error", "broken")):
+        return "error"
+    if any(k in t for k in ("warning", "no internet", "not responding", "frozen", "never",
+                            "not in a game", "cancelled", "not added", "still launching", "killed")):
+        return "warning"
+    if any(k in t for k in ("joined", "already in game", "back in game", "recovered", "all good",
+                            "ready", "launched", "added", "logged in", "internet is back", "is on")):
+        return "success"
+    return "info"
+
+
+def log_tag(level):
+    """Phone view color group for a level."""
+    return {"success": "good", "warning": "warn", "retry": "warn", "error": "bad"}.get(level, "")
+
+
+_SANITIZE = [
+    (re.compile(r"_\|WARNING:-DO-NOT-SHARE-THIS[^\s]*"), "[cookie removed]"),
+    (re.compile(r"(?i)\b(privateServerLinkCode|linkCode|code|key)=[\w-]+"), r"\1=[removed]"),
+    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+"), r"C:\\Users\\[user]"),
+    (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"), "[ip]"),
+    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"), "[email]"),
+]
+
+
+def sanitize(text, names):
+    """For exported logs: usernames -> Account01.., and no cookies, links, paths, IPs."""
+    for real, alias in sorted(names.items(), key=lambda kv: -len(kv[0])):
+        if real:
+            text = re.sub(re.escape(real), alias, text, flags=re.IGNORECASE)
+    for pat, repl in _SANITIZE:
+        text = pat.sub(repl, text)
+    return text
+
+
+class ActivityLog:
+    """Activity history: one JSON-lines file per day, so you can search earlier events.
+    Days older than the 'keep logs' setting are deleted automatically."""
+
+    MAX = 2000  # kept in memory / shown at most
+
+    def __init__(self, keep_days):
+        self.entries = []
+        self.next_id = 1
+        self.cleanup(keep_days)
+        files = sorted(ACTIVITY_DIR.glob("*.jsonl")) if ACTIVITY_DIR.exists() else []
+        for f in files:
+            try:
+                for line in f.read_text(encoding="utf-8").splitlines():
+                    try:
+                        e = json.loads(line)
+                        self.entries.append({"id": 0, "t": float(e["t"]), "lv": e.get("lv", "info"),
+                                             "n": e.get("n", ""), "m": e.get("m", "")})
+                    except (ValueError, KeyError, TypeError):
+                        continue
+            except OSError:
+                continue
+        self.entries = self.entries[-self.MAX:]
+        for e in self.entries:
+            e["id"] = self.next_id
+            self.next_id += 1
+
+    def add(self, level, name, text):
+        e = {"id": self.next_id, "t": time.time(), "lv": level, "n": name or "", "m": text}
+        self.next_id += 1
+        self.entries.append(e)
+        try:
+            ACTIVITY_DIR.mkdir(parents=True, exist_ok=True)
+            with open(ACTIVITY_DIR / (time.strftime("%Y-%m-%d") + ".jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps({k: e[k] for k in ("t", "lv", "n", "m")}) + "\n")
+        except OSError:
+            pass
+        return e
+
+    def trimmed(self):
+        """True (and trimmed) when there are too many entries in memory."""
+        if len(self.entries) > self.MAX + 200:
+            self.entries = self.entries[-self.MAX:]
+            return True
+        return False
+
+    def cleanup(self, keep_days):
+        cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - max(1, keep_days) * 86400))
+        if ACTIVITY_DIR.exists():
+            for f in ACTIVITY_DIR.glob("*.jsonl"):
+                if f.stem < cutoff:
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
+        start = time.mktime(time.strptime(cutoff, "%Y-%m-%d")) + 86400
+        before = len(self.entries)
+        self.entries = [e for e in self.entries if e["t"] >= start]
+        return len(self.entries) != before
 
 
 def apply_theme(root):
@@ -496,7 +581,7 @@ def apply_bubbly(root):
     size = 2 * r + 4
     keep = root._bubble_imgs = []
 
-    def pill(name, fill, hover, pressed, edge, hover_edge, disabled=BG, disabled_edge=BORDER):
+    def pill(name, fill, hover, pressed, edge, hover_edge, disabled=BG, disabled_edge=BORDER, outside=BG):
         imgs = [rounded_image(size, size, r, c, e, px(1)) for c, e in
                 ((fill, edge), (hover, hover_edge), (pressed, hover_edge), (disabled, disabled_edge))]
         keep.extend(imgs)
@@ -507,10 +592,11 @@ def apply_bubbly(root):
             ("Button.padding", {"sticky": "nsew", "children": [
                 ("Button.label", {"sticky": "nsew"})]})]})])
         # corners outside the pill show the window colour, not a square
-        s.configure(name, background=BG, padding=(px(8), px(4)))
-        s.map(name, background=[("disabled", BG), ("pressed", BG), ("active", BG)])
+        s.configure(name, background=outside, padding=(px(8), px(4)))
+        s.map(name, background=[("disabled", outside), ("pressed", outside), ("active", outside)])
 
     pill("TButton", BTN, BTN_HOVER, SELECT, BORDER, ACCENT)
+    pill("Card.TButton", BTN, BTN_HOVER, SELECT, BORDER, ACCENT, CARD, BORDER, outside=CARD)  # on a panel
     pill("Accent.TButton", ACCENT, ACCENT_HOVER, PINK, ACCENT_HOVER, "#c4b5fd", BTN, BORDER)
     pill("Danger.TButton", "#3a1626", "#5a1e3a", PINK, PINK, "#f9a8d4", BTN, BORDER)
     s.configure("Accent.TButton", padding=(px(14), px(4)))
@@ -645,6 +731,7 @@ def load_config():
             if p not in DEFAULT_PATTERNS and p not in RETIRED_PATTERNS],
         "accounts": accounts,
         "hide_usernames": bool(cfg.get("hide_usernames", False)),
+        "log_collapsed": bool(cfg.get("log_collapsed", False)),
         "bubbly": bool(cfg.get("bubbly", True)),
         "game_names": dict(cfg.get("game_names", {})),  # place id -> game name (cache)
         # phone view: on by default, LAN only, locked behind a random key
@@ -1262,6 +1349,8 @@ WEB_PAGE = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a1222">
 <title>Rejoiner</title>
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
 <style>
   /* same colors as the desktop app */
   :root { --bg:#0a1222; --card:#121c31; --border:#2a3a5c; --fg:#ffffff; --dim:#9aa6bf;
@@ -1395,7 +1484,7 @@ class WebView:
                 pass
 
             def send(self, code, body, ctype):
-                data = body.encode("utf-8")
+                data = body if isinstance(body, bytes) else body.encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
@@ -1407,6 +1496,8 @@ class WebView:
                 u = urlparse(self.path)
                 if u.path == "/":
                     self.send(200, WEB_PAGE, "text/html; charset=utf-8")
+                elif u.path == "/icon.png" and APP_LOGO.exists():  # the app logo, nothing private
+                    self.send(200, APP_LOGO.read_bytes(), "image/png")
                 elif u.path == "/api/state":
                     if not hmac.compare_digest(self.headers.get("X-Key", ""), view.key):
                         self.send(403, '{"error":"bad key"}', "application/json")
@@ -1571,7 +1662,7 @@ class Engine(threading.Thread):
         closed = [pid for pid in roblox_pids() if window_userid(pid) == uid]
         for pid in closed:
             kill(pid)
-            self.log(f"Closed another window logged into this account (PID {pid}).", acc["name"])
+            self.log(f"Closed another window logged into this account (PID {pid}).", acc["name"], "warning")
         if closed:
             self.wait(2)
 
@@ -1609,13 +1700,13 @@ class Engine(threading.Thread):
             if info["dc"] > info["join"]:
                 kill(pid)
                 self.others.pop(pid, None)
-                self.log(f"Closed a disconnected Roblox window (PID {pid}).")
+                self.log(f"Closed a disconnected Roblox window (PID {pid}).", level="warning")
 
     def status(self, acc_id, text, pid="keep"):
         self.app.post("status", acc_id, text, pid)
 
-    def log(self, text, name=None):
-        self.app.post("log", text, name)
+    def log(self, text, name=None, level=None):
+        self.app.post("log", text, name, level)
 
     def wait(self, secs):
         return self.stop_evt.wait(secs)
@@ -1625,7 +1716,7 @@ class Engine(threading.Thread):
 
     # -- main loop
     def run(self):
-        self.log("Started.")
+        self.log("Auto-rejoin started.", level="info")
         next_heartbeat = time.time() + HEARTBEAT_SEC
         try:
             self.adopt_existing()
@@ -1648,14 +1739,14 @@ class Engine(threading.Thread):
                 next_heartbeat = time.time() + HEARTBEAT_SEC
                 self.heartbeat()
             self.wait(self.settings()["check_interval_sec"])
-        self.log("Stopped. Open Roblox windows were left running.")
+        self.log("Auto-rejoin stopped. Open Roblox windows were left running.", level="info")
 
     def heartbeat(self):
         """Periodic 'still alive' line so you can tell the PC hasn't slept or shut down."""
         enabled = [a for a in self.app.snapshot_accounts() if a["enabled"]]
         in_game = sum(1 for a in enabled
                       if self.st(a["id"])["pid"] and self.st(a["id"])["in_game"])
-        self.log(f"All good - rejoiner is running and functioning "
+        self.log(level="success", text=f"All good - rejoiner is running and functioning "
                  f"({in_game}/{len(enabled)} account(s) in game).")
 
     def adopt_existing(self):
@@ -1664,7 +1755,8 @@ class Engine(threading.Thread):
         pids = roblox_pids()
         if not pids:
             return
-        self.log(f"Found {len(pids)} Roblox window(s) already open - checking which accounts are in game...")
+        self.log(f"Found {len(pids)} Roblox window(s) already open - checking which accounts are in game...",
+                 level="info")
         # A window that's still loading hasn't written its user ID yet: give those up to
         # 60s, otherwise we'd launch a second window for the same account and they'd
         # kick each other forever.
@@ -1676,7 +1768,8 @@ class Engine(threading.Thread):
                 break
             self.wait(3)
         if unknown:
-            self.log(f"{len(unknown)} window(s) never showed which account they are - leaving them alone.")
+            self.log(f"{len(unknown)} window(s) never showed which account they are - leaving them alone.",
+                     level="warning")
 
         # which account is each window logged in as?
         windows = {}  # user id -> (pid, log path, log text, log size in bytes)
@@ -1709,15 +1802,15 @@ class Engine(threading.Thread):
                 st.update(pid=pid, log_path=path, log_pos=size,
                           in_game=True, hung=0, launched_at=time.time(), next_try=0)
                 self.status(acc["id"], "Running (was already in game)", pid=pid)
-                self.log(f"Already in game (PID {pid}) - leaving it alone.", acc["name"])
+                self.log(f"Already in game (PID {pid}) - leaving it alone.", acc["name"], "success")
             elif dc > max(join, home):
-                st["down"] = True
+                st["down"], st["down_at"] = True, time.time()
                 self.app.post("stat", "down", acc["id"], pid)
                 kill(pid)
-                self.log(f"Disconnected before Start (PID {pid}) - closing it to rejoin.", acc["name"])
+                self.log(f"Disconnected before Start (PID {pid}) - closing it to rejoin.", acc["name"], "error")
             else:
                 kill(pid)
-                self.log(f"Open but not in a game (PID {pid}) - closing it to rejoin.", acc["name"])
+                self.log(f"Open but not in a game (PID {pid}) - closing it to rejoin.", acc["name"], "warning")
         self.wait(2)
 
     def handle_cmds(self):
@@ -1767,6 +1860,9 @@ class Engine(threading.Thread):
             st["in_game"] = True
         if st["in_game"] and st["down"]:  # back in game: that disconnect is over
             st["down"] = st["awaiting"] = False
+            took = time.time() - st.get("down_at", time.time())
+            self.log(f"Recovered - back in game {fmt_dur(took, seconds=True)} after it dropped.",
+                     acc["name"], "success")
         if (st["log_path"] and not st["in_game"]
                 and time.time() - st["launched_at"] > self.settings()["join_timeout_sec"]):
             self.restart(acc, st, "Never got into the game")
@@ -1781,6 +1877,8 @@ class Engine(threading.Thread):
 
         if window_hung(st["pid"]):
             st["hung"] += 1
+            if st["hung"] == 1:
+                self.log("Stopped responding - watching it.", acc["name"], "warning")
             if st["hung"] >= HUNG_CHECKS_BEFORE_REJOIN:
                 kill(st["pid"])
                 self.wait(2)
@@ -1817,7 +1915,8 @@ class Engine(threading.Thread):
         delay = min(60 * st["fails"], 600)
         st["next_try"] = time.time() + delay
         self.status(acc["id"], f"{why} - retrying in {delay}s", pid=None)
-        self.log(f"{why}. Retrying in {delay}s.", acc["name"])
+        self.log(f"{why}.", acc["name"], "error")
+        self.log(f"Retrying in {fmt_dur(delay, seconds=True)}.", acc["name"], "retry")
 
     def launch(self, acc, st, reason=None):
         s = self.settings()
@@ -1826,10 +1925,13 @@ class Engine(threading.Thread):
                 self.app.post("stat", "fail", acc["id"], None)
                 st["awaiting"] = False
             elif not st["down"]:
-                st["down"] = True
+                st["down"], st["down_at"] = True, time.time()
                 self.app.post("stat", "down", acc["id"], st["pid"])
         if reason:
-            self.log(f"{reason} -> rejoining", acc["name"])
+            level = ("info" if reason == "Rejoin requested" else
+                     "warning" if reason.startswith(("Sitting", "Never")) else "error")
+            self.log(f"{reason}.", acc["name"], level)
+            self.log("Rejoining...", acc["name"], "retry")
         st.update(pid=None, log_path=None, log_pos=0, hung=0, in_game=False,
                   launched_at=time.time())
 
@@ -1841,15 +1943,16 @@ class Engine(threading.Thread):
         # No internet: don't burn retries, just try again on the next check.
         if not internet_ok():
             if not st["offline"]:
-                self.log("No internet - will rejoin once it's back.", acc["name"])
+                self.log("No internet - will rejoin once it's back.", acc["name"], "warning")
             st["offline"] = True
             self.status(acc["id"], "Waiting for internet...", pid=None)
             return
         if st["offline"]:
-            self.log("Internet is back.", acc["name"])
+            self.log("Internet is back.", acc["name"], "success")
             st["offline"] = False
 
         self.status(acc["id"], "Launching...", pid=None)
+        self.log("Launching...", acc["name"], "info")
         self.close_duplicates(acc, st)
         try:
             ticket = get_auth_ticket(acc["cookie"])
@@ -1900,9 +2003,10 @@ class Engine(threading.Thread):
         if st["down"]:
             st["awaiting"] = True
         st["next_try"] = time.time() + s["min_seconds_between_rejoins"]
-        where = f"private server in {acc['place_id']}" if acc.get("link_code") else f"place {acc['place_id']}"
+        game = self.app.cfg["game_names"].get(str(acc["place_id"])) or f"place {acc['place_id']}"
+        where = f"{game} (private server)" if acc.get("link_code") else game
         self.status(acc["id"], "Running" if st["log_path"] else "Running (crash detection only)", pid=st["pid"])
-        self.log(f"Joined {where} (PID {st['pid']})", acc["name"])
+        self.log(f"Joined {where} · PID {st['pid']}", acc["name"], "success")
         self.wait(s["seconds_between_launches"])
 
 
@@ -2388,7 +2492,7 @@ class App(tk.Tk):
             sys.exit(1)
         if APP_ICON.exists():
             try:
-                self.iconbitmap(default=str(APP_ICON))  # every window gets the feather icon
+                self.iconbitmap(default=str(APP_ICON))  # every window gets the app logo
                 self.iconbitmap(str(APP_ICON))
             except tk.TclError:
                 pass
@@ -2417,6 +2521,11 @@ class App(tk.Tk):
         self.box_off, self.box_on = self.make_checkbox(False), self.make_checkbox(True)
 
         self.web = None
+        self.activity = ActivityLog(self.cfg["settings"]["log_keep_days"])
+        self.log_query = ""
+        self.log_account = None      # raw account name to show, or None for all
+        self.log_errors_only = False
+        self.log_view = []           # displayed line n (1-based) -> entry (None = day header)
         self.build_ui()
         self.refresh_tree()
         self.set_running(False)
@@ -2441,75 +2550,7 @@ class App(tk.Tk):
             self.write_log("Ready. Add your accounts, then press Start.")
 
     # ---------------------------------------------------------------- layout
-    def build_header(self):
-        """Gradient banner with the app name and live stat pills."""
-        self.header = tk.Canvas(self, height=px(44), highlightthickness=0, bd=0, bg=BG)
-        self.header.pack(fill="x")
-        self.header.bind("<Configure>", self.header_resized)
-        self.stats = {"total": 0, "running": 0}
-        self._header_job = None
-        self._header_w = 0
-
-    def header_resized(self, e):
-        """Redraw the banner once the drag pauses, not on every resize step."""
-        if e.width == self._header_w:
-            return
-        self._header_w = e.width
-        if self._header_job:
-            self.after_cancel(self._header_job)
-        self._header_job = self.after(40, self._redraw_header)
-
-    def _redraw_header(self):
-        self._header_job = None
-        self.draw_header()
-
-    def draw_header(self):
-        c = self.header
-        w, h = c.winfo_width(), c.winfo_height()
-        c.delete("all")
-        # soft gradient fading into the background
-        for x in range(0, max(w, 1), px(3)):
-            col = gradient_color(x / max(w, 1))
-            c.create_line(x, 0, x, h - px(4), width=px(3), fill=_mix(BG, col, 0.28))
-        draw_gradient(c, w, px(3), tag="bar")  # neon line on top
-        c.move("bar", 0, h - px(3))
-        mid = (h - px(3)) // 2
-        tid = c.create_text(px(16), mid, anchor="w", text="⚡ Auto Rejoiner", fill=FG,
-                            font=(FONT, 13, "bold"))
-        c.create_text(c.bbox(tid)[2] + px(12), mid + px(1), anchor="w",
-                      text="keeps every alt in game, 24/7", fill="#d6ccff", font=(FONT, 9))
-        # stat pills, right to left
-        x = w - px(14)
-        for label, value, color in [("Online", self.stats["running"], GREEN),
-                                    ("Accounts", self.stats["total"], CYAN)]:
-            text = f"{value}  {label}"
-            tid = c.create_text(0, 0, text=text, font=(FONT, 9, "bold"), fill=FG, anchor="e")
-            bx1, _, bx2, _ = c.bbox(tid)
-            pw = bx2 - bx1 + px(32)
-            x1 = x - pw
-            self.round_rect(c, x1, mid - px(11), x, mid + px(11), px(11),
-                            fill=_mix(BG, color, 0.22), outline=color)
-            c.create_oval(x1 + px(10), mid - px(3), x1 + px(16), mid + px(3), fill=color, outline="")
-            c.coords(tid, x - px(10), mid)
-            c.tag_raise(tid)
-            x = x1 - px(8)
-
-    @staticmethod
-    def round_rect(c, x1, y1, x2, y2, r, **kw):
-        pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
-               x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
-        return c.create_polygon(pts, smooth=True, **kw)
-
-    def update_stats(self):
-        accs = self.snapshot_accounts()
-        new = {"total": len(accs),
-               "running": sum(1 for a in accs if self.presence.get(a["id"]) == "game")}
-        if new != self.stats:
-            self.stats = new
-            self.draw_header()
-
     def build_ui(self):
-        self.build_header()
 
         top = ttk.Frame(self, padding=(px(14), px(8), px(14), px(0)))
         top.pack(fill="x")
@@ -2578,23 +2619,7 @@ class App(tk.Tk):
         # activity log card
         log_outer, log_card = make_card(self)
         log_outer.pack(side="bottom", fill="x", padx=px(14), pady=(px(0), px(10)))
-        tk.Label(log_card, text="✦ ACTIVITY", bg=CARD, fg=ACCENT_HOVER,
-                 font=(FONT, 9, "bold")).pack(anchor="w", padx=px(12), pady=(px(8), px(2)))
-        log_wrap = tk.Frame(log_card, bg=CARD)
-        log_wrap.pack(fill="x", padx=px(2), pady=(px(0), px(6)))
-        self.log_box = tk.Text(log_wrap, height=8, state="disabled", font=("Cascadia Mono", 9),
-                               bg=CARD, fg="#e6e9f5", insertbackground=FG, relief="flat",
-                               bd=0, highlightthickness=0, selectbackground=SELECT,
-                               padx=px(10), pady=px(4), wrap="word")
-        log_sb = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log_box.yview)
-        self.log_box.configure(yscrollcommand=log_sb.set)
-        log_sb.pack(side="right", fill="y")
-        self.log_box.pack(side="left", fill="x", expand=True)
-        self.log_box.tag_configure("time", foreground="#6b7a9e")
-        self.log_box.tag_configure("name", foreground=CYAN, font=("Cascadia Mono", 9, "bold"))
-        self.log_box.tag_configure("good", foreground=GREEN)
-        self.log_box.tag_configure("warn", foreground=YELLOW)
-        self.log_box.tag_configure("bad", foreground=PINK)
+        self.build_log_panel(log_card)
 
         # accounts card
         cols = ("on", "name", "game", "server", "status", "runtime", "pid")
@@ -2739,8 +2764,7 @@ class App(tk.Tk):
                         self.pids[acc_id] = pid
                     self.update_row(acc_id)
                 elif ev[0] == "log":
-                    _, text, name = ev
-                    self.write_log(text, name)
+                    self.write_log(ev[1], ev[2], ev[3] if len(ev) > 3 else None)
                 elif ev[0] == "game_name":
                     _, place, name = ev
                     with self.lock:
@@ -2776,7 +2800,6 @@ class App(tk.Tk):
                     self.presence[acc_id] = state
                     if self.tree.exists(acc_id):
                         self.tree.item(acc_id, image=self.dots[state])
-                    self.update_stats()
         except queue.Empty:
             pass
         if self.engine and not self.engine.is_alive():
@@ -2799,20 +2822,299 @@ class App(tk.Tk):
         with self.lock:
             self.cfg["hide_usernames"] = self.hide_names.get()
         self.persist()  # redraws the list
+        self.render_log()
 
-    def write_log(self, text, name=None):
-        name = self.shown_name(name)
-        stamp = time.strftime('%H:%M:%S')
-        if self.web:
-            self.web.add_log(stamp, name, text, log_tag(text))
+    # ------------------------------------------------------------ activity log
+    LOG_FONT = ("Cascadia Mono", 9)
+
+    def build_log_panel(self, card):
+        hdr = tk.Frame(card, bg=CARD)
+        hdr.pack(fill="x", padx=px(12), pady=(px(6), px(2)))
+        self.log_arrow = tk.Label(hdr, text="▾", bg=CARD, fg=ACCENT_HOVER, font=(FONT, 10, "bold"),
+                                  cursor="hand2")
+        self.log_arrow.pack(side="left")
+        title = tk.Label(hdr, text="✦ ACTIVITY", bg=CARD, fg=ACCENT_HOVER, font=(FONT, 9, "bold"),
+                         cursor="hand2")
+        title.pack(side="left", padx=(px(4), 0))
+        self.log_count = tk.Label(hdr, text="", bg=CARD, fg="#5b6785", font=(FONT, 8))
+        self.log_count.pack(side="left", padx=(px(8), 0))
+        for w in (self.log_arrow, title):
+            w.bind("<Button-1>", lambda e: self.toggle_log_panel())
+
+        tools = self.log_tools = tk.Frame(hdr, bg=CARD)
+        tools.pack(side="right")
+        # search box with a placeholder
+        sw = tk.Frame(tools, bg=FIELD, highlightthickness=1, highlightbackground=BORDER,
+                      highlightcolor=ACCENT)
+        sw.pack(side="left", padx=(0, px(8)))
+        tk.Label(sw, text="🔍", bg=FIELD, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(6), 0))
+        self.log_search = tk.Entry(sw, bg=FIELD, fg=FG, insertbackground=FG, relief="flat", bd=0,
+                                   font=(FONT, 9), width=22)
+        self.log_search.pack(side="left", padx=(px(4), px(6)), pady=px(3))
+        hint = tk.Label(sw, text="Search events…", bg=FIELD, fg="#5b6785", font=(FONT, 9))
+
+        def placeholder(_e=None):
+            if self.log_search.get() or self.log_search == self.focus_get():
+                hint.place_forget()
+            else:
+                hint.place(in_=self.log_search, x=0, rely=0.5, anchor="w")
+
+        hint.bind("<Button-1>", lambda e: self.log_search.focus_set())
+        self.log_search.bind("<FocusIn>", placeholder)
+        self.log_search.bind("<FocusOut>", placeholder)
+        self._search_job = None
+
+        def searched(_e=None):
+            placeholder()
+            if self._search_job:
+                self.after_cancel(self._search_job)
+            self._search_job = self.after(200, self.apply_log_search)
+
+        self.log_search.bind("<KeyRelease>", searched)
+        self.log_search.bind("<Escape>", lambda e: (self.log_search.delete(0, "end"), searched(),
+                                                     self.focus_set()))
+        self.after(50, placeholder)
+
+        self.log_acc_btn = ttk.Button(tools, text="👤  All accounts  ▾", command=self.pick_log_account,
+                                      style="Card.TButton")
+        self.log_acc_btn.pack(side="left", padx=(0, px(8)))
+        self.log_err = tk.Label(tools, text="  Errors only", font=(FONT, 9), bg=CARD, fg=FG,
+                                compound="left", image=self.box_off, cursor="hand2")
+        self.log_err.pack(side="left", padx=(0, px(8)))
+        self.log_err.bind("<Button-1>", lambda e: self.toggle_errors_only())
+        ttk.Button(tools, text="⤓  Export", command=self.export_logs, style="Card.TButton").pack(side="left")
+
+        wrap = self.log_wrap = tk.Frame(card, bg=CARD)
+        wrap.pack(fill="x", padx=px(2), pady=(px(0), px(6)))
+        box = self.log_box = tk.Text(wrap, height=8, state="disabled", font=self.LOG_FONT,
+                                     bg=CARD, fg="#e6e9f5", insertbackground=FG, relief="flat",
+                                     bd=0, highlightthickness=0, selectbackground=SELECT,
+                                     padx=px(10), pady=px(4), wrap="word", cursor="arrow")
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=box.yview)
+        box.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        box.pack(side="left", fill="x", expand=True)
+        import tkinter.font as tkfont
+        indent = tkfont.Font(font=self.LOG_FONT).measure("00:00:00  ● WARNING  ")
+        box.tag_configure("line", lmargin2=indent)  # wrapped text lines up under the message
+        box.tag_configure("time", foreground="#6b7a9e")
+        box.tag_configure("name", foreground=CYAN, font=("Cascadia Mono", 9, "bold"))
+        box.tag_configure("msg", foreground="#e6e9f5")
+        box.tag_configure("day", foreground="#5b6785", justify="center")
+        box.tag_configure("match", background="#4c3a8a")
+        box.tag_configure("flash", background=BTN_HOVER)
+        for lv, (_, color) in LOG_LEVELS.items():
+            box.tag_configure("lv_" + lv, foreground=color)
+        box.tag_configure("msg_error", foreground="#fca5a5")
+        box.tag_raise("match")
+        box.bind("<Button-3>", self.log_menu)
+        box.bind("<Double-Button-1>", lambda e: (self.copy_log_line(e, whole=False), "break")[1])
+        if self.cfg.get("log_collapsed"):
+            self.toggle_log_panel(save=False)
+        self.render_log()
+
+    def toggle_log_panel(self, save=True):
+        collapsed = self.log_wrap.winfo_manager() == ""
+        if collapsed:  # open it
+            self.log_wrap.pack(fill="x", padx=px(2), pady=(px(0), px(6)))
+            self.log_tools.pack(side="right")
+            self.log_arrow.configure(text="▾")
+            self.log_box.see("end")
+        else:
+            self.log_wrap.pack_forget()
+            self.log_tools.pack_forget()
+            self.log_arrow.configure(text="▸")
+        if save:
+            with self.lock:
+                self.cfg["log_collapsed"] = not collapsed
+            save_config(self.cfg)
+
+    def log_matches(self, e):
+        if self.log_errors_only and e["lv"] != "error":
+            return False
+        if self.log_account is not None and e["n"] != self.log_account:
+            return False
+        if self.log_query:
+            hay = f'{e["m"]} {e["n"]} {self.shown_name(e["n"]) or ""} {LOG_LEVELS[e["lv"]][0]}'.lower()
+            if self.log_query not in hay:
+                return False
+        return True
+
+    def _insert_log(self, e):
+        """Append one entry's line (and a day header when the day changes)."""
         box = self.log_box
-        box.configure(state="normal")
-        box.insert("end", f"{stamp}  ", "time")
+        day = time.strftime("%Y-%m-%d", time.localtime(e["t"]))
+        last = next((x for x in reversed(self.log_view) if x is not None), None)
+        last_day = time.strftime("%Y-%m-%d", time.localtime(last["t"])) if last else None
+        if day != last_day and (last_day is not None or day != time.strftime("%Y-%m-%d")):
+            label = time.strftime("%A %d %B", time.localtime(e["t"]))
+            box.insert("end", f"──────────  {label}  ──────────\n", "day")
+            self.log_view.append(None)
+        start = box.index("end-1c")
+        lv = e["lv"] if e["lv"] in LOG_LEVELS else "info"
+        label, _ = LOG_LEVELS[lv]
+        box.insert("end", time.strftime("%H:%M:%S", time.localtime(e["t"])) + "  ", ("time", "line"))
+        box.insert("end", "● ", ("lv_" + lv, "line"))
+        box.insert("end", f"{label:<8} ", ("lv_" + lv, "line"))
+        name = self.shown_name(e["n"])
         if name:
-            box.insert("end", f"{name}  ", "name")
-        box.insert("end", f"{text}\n", log_tag(text))
+            box.insert("end", name + "  ", ("name", "line"))
+        box.insert("end", e["m"] + "\n", ("msg_error" if lv == "error" else "msg", "line"))
+        self.log_view.append(e)
+        if self.log_query:
+            pos = start
+            while True:
+                pos = box.search(self.log_query, pos, stopindex="end", nocase=True)
+                if not pos:
+                    break
+                end = f"{pos}+{len(self.log_query)}c"
+                box.tag_add("match", pos, end)
+                pos = end
+
+    def render_log(self):
+        box = self.log_box
+        shown = [e for e in self.activity.entries if self.log_matches(e)][-1000:]
+        box.configure(state="normal")
+        box.delete("1.0", "end")
+        self.log_view = []
+        for e in shown:
+            self._insert_log(e)
         box.see("end")
         box.configure(state="disabled")
+        self.update_log_count(len(shown))
+
+    def update_log_count(self, shown=None):
+        if shown is None:
+            shown = sum(1 for e in self.log_view if e is not None)
+        total = len(self.activity.entries)
+        filtered = self.log_errors_only or self.log_account is not None or self.log_query
+        self.log_count.configure(text=f"{shown} of {total} events" if filtered else f"{total} events")
+
+    def write_log(self, text, name=None, level=None):
+        level = level if level in LOG_LEVELS else log_level(text)
+        e = self.activity.add(level, name, text)
+        if self.web:
+            self.web.add_log(time.strftime('%H:%M:%S'), self.shown_name(name), text, log_tag(level))
+        if self.activity.trimmed():
+            self.render_log()
+            return
+        if not self.log_matches(e):
+            self.update_log_count()
+            return
+        box = self.log_box
+        at_bottom = box.yview()[1] > 0.98
+        box.configure(state="normal")
+        self._insert_log(e)
+        box.configure(state="disabled")
+        if at_bottom:
+            box.see("end")
+        self.update_log_count()
+
+    def apply_log_search(self):
+        self._search_job = None
+        self.log_query = self.log_search.get().strip().lower()
+        self.render_log()
+
+    def toggle_errors_only(self):
+        self.log_errors_only = not self.log_errors_only
+        self.log_err.configure(image=self.box_on if self.log_errors_only else self.box_off)
+        self.render_log()
+
+    def set_log_account(self, name):
+        self.log_account = name
+        label = self.shown_name(name) if name is not None else "All accounts"
+        self.log_acc_btn.configure(text=f"👤  {label}  ▾")
+        self.render_log()
+
+    def pick_log_account(self):
+        menu = DarkMenu(self)
+        menu.add_command("All accounts", lambda: self.set_log_account(None))
+        for a in self.snapshot_accounts():
+            menu.add_command(self.shown_name(a["name"]), lambda n=a["name"]: self.set_log_account(n))
+        menu.add_command("App messages (no account)", lambda: self.set_log_account(""))
+        b = self.log_acc_btn
+        menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
+
+    def log_entry_at(self, event):
+        line = int(self.log_box.index(f"@{event.x},{event.y}").split(".")[0])
+        if 1 <= line <= len(self.log_view):
+            return line, self.log_view[line - 1]
+        return line, None
+
+    def entry_text(self, e):
+        name = self.shown_name(e["n"])
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e["t"]))
+        return f'{stamp}  {LOG_LEVELS[e["lv"]][0]:<8} {name + "  " if name else ""}{e["m"]}'
+
+    def copy_log_line(self, event, whole=True):
+        line, e = self.log_entry_at(event)
+        if e is None:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(self.entry_text(e) if whole else e["m"])
+        box = self.log_box
+        box.tag_remove("sel", "1.0", "end")
+        box.tag_add("flash", f"{line}.0", f"{line}.end")
+        self.after(600, lambda: box.tag_remove("flash", "1.0", "end"))
+        self.log_count.configure(text="Copied ✓", fg=GREEN)
+        self.after(1500, lambda: (self.log_count.configure(fg="#5b6785"), self.update_log_count()))
+
+    def log_menu(self, event):
+        line, e = self.log_entry_at(event)
+        if e is None:
+            return
+        menu = DarkMenu(self)
+        menu.add_command("📋  Copy message", lambda: self.copy_log_line(event, whole=False))
+        menu.add_command("📄  Copy full line", lambda: self.copy_log_line(event, whole=True))
+        if e["n"] and self.log_account != e["n"]:
+            menu.add_command(f"👤  Show only {self.shown_name(e['n'])}",
+                             lambda: self.set_log_account(e["n"]))
+        if self.log_account is not None:
+            menu.add_command("👥  Show all accounts", lambda: self.set_log_account(None))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def export_logs(self):
+        """Save what the log shows now (filters apply) with usernames, links, IDs and
+        paths scrubbed, so it's safe to share."""
+        shown = [e for e in self.log_view if e is not None]
+        if not shown:
+            messagebox.showinfo(APP_TITLE, "There's nothing in the log to export.", parent=self)
+            return
+        names = {a["name"]: f"Account{i + 1:02d}" for i, a in enumerate(self.snapshot_accounts())}
+        for e in shown:  # accounts removed since: still hidden
+            if e["n"] and e["n"] not in names:
+                names[e["n"]] = f"Account{len(names) + 1:02d}"
+        filters = []
+        if self.log_account is not None:
+            filters.append("account " + (names.get(self.log_account) or "app messages"))
+        if self.log_errors_only:
+            filters.append("errors only")
+        if self.log_query:
+            filters.append(f'search "{sanitize(self.log_query, names)}"')
+        lines = [f"{APP_TITLE} - activity log (sanitized)",
+                 f"Exported {time.strftime('%Y-%m-%d %H:%M:%S')}  ·  {len(shown)} events"
+                 + (f"  ·  filtered: {', '.join(filters)}" if filters else ""),
+                 "Usernames are replaced with Account01, Account02...; cookies, links, "
+                 "IPs and file paths are removed.", ""]
+        for e in shown:
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e["t"]))
+            who = names.get(e["n"], "") if e["n"] else ""
+            lines.append(f'{stamp}  {LOG_LEVELS[e["lv"]][0]:<8} {who + "  " if who else ""}'
+                         f'{sanitize(e["m"], names)}')
+        folder = Path.home() / "Downloads"
+        if not folder.is_dir():
+            folder = Path.home() / "Desktop"
+        path = folder / f"rejoiner-activity-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+        try:
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError as e:
+            messagebox.showerror(APP_TITLE, f"Couldn't save the log:\n{e}", parent=self)
+            return
+        if messagebox.askyesno(APP_TITLE, f"Saved {len(shown)} events to:\n{path}\n\n"
+                                          "Usernames and private details were removed.\n"
+                                          "Open the folder?", parent=self):
+            import subprocess
+            subprocess.Popen(["explorer", "/select,", str(path)])
 
     def game_label(self, a):
         if not a.get("place_id"):
@@ -2971,6 +3273,11 @@ class App(tk.Tk):
         if now - self._stats_saved > 60:
             self._stats_saved = now
             self.stat_store.save()
+            today = time.strftime("%Y-%m-%d")
+            if getattr(self, "_log_day", today) != today:  # new day: drop logs past "keep"
+                if self.activity.cleanup(self.cfg["settings"]["log_keep_days"]):
+                    self.render_log()
+            self._log_day = today
         self.after(5000, self.tick_stats)
 
     def stats_rows(self):
@@ -3133,7 +3440,6 @@ class App(tk.Tk):
             self.tree.insert("", "end", iid=a["id"], values=self.row_values(a),
                              tags=self.row_tags(a, i), image=self.presence_dot(a["id"]))
         self.tree.selection_set([i for i in sel if self.tree.exists(i)])
-        self.update_stats()
         self.fetch_game_names()
 
     def update_row(self, acc_id):
@@ -3142,7 +3448,6 @@ class App(tk.Tk):
         for i, a in enumerate(self.snapshot_accounts()):
             if a["id"] == acc_id:
                 self.tree.item(acc_id, values=self.row_values(a), tags=self.row_tags(a, i))
-        self.update_stats()
 
     def select_all(self):
         self.tree.selection_set(self.tree.get_children())
@@ -3307,12 +3612,15 @@ class App(tk.Tk):
             self.interval, 5, 300, self.save_interval)
         row(1, "🚀  Launch gap (seconds)", "Wait between launching one account and the next.",
             self.delay, 1, 120, self.save_delay)
+        self.keep_logs = tk.IntVar(value=self.cfg["settings"]["log_keep_days"])
+        row(2, "🗂  Keep logs (days)", "Older activity is deleted automatically.",
+            self.keep_logs, 1, 90, self.save_keep_logs)
 
         bub = tk.Label(body, text="  ✨ Bubbly look", font=(FONT, 9), bg=BG, fg=FG, compound="left",
                        image=self.box_on if self.bubbly_var.get() else self.box_off, cursor="hand2")
-        bub.grid(row=4, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
+        bub.grid(row=6, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
         ttk.Label(body, text="Rounded buttons and cards. Takes effect after reopening the app.",
-                  foreground=FG_DIM, font=(FONT, 8)).grid(row=5, column=0, columnspan=2, sticky="w")
+                  foreground=FG_DIM, font=(FONT, 8)).grid(row=7, column=0, columnspan=2, sticky="w")
 
         def flip_bubbly(_e=None):
             self.bubbly_var.set(not self.bubbly_var.get())
@@ -3326,15 +3634,16 @@ class App(tk.Tk):
         def close():
             self.save_interval()
             self.save_delay()
+            self.save_keep_logs()
             win.destroy()
 
-        ttk.Label(body, text="📱  Phone view").grid(row=6, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Label(body, text="📱  Phone view").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
         ttk.Button(body, text="Show link", command=self.show_phone_link).grid(
-            row=6, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
+            row=8, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
         ttk.Label(body, text="Watch the log from your phone (same Wi-Fi, or anywhere with Tailscale).",
-                  foreground=FG_DIM, font=(FONT, 8)).grid(row=7, column=0, columnspan=2, sticky="w")
+                  foreground=FG_DIM, font=(FONT, 8)).grid(row=9, column=0, columnspan=2, sticky="w")
 
-        ttk.Button(body, text="Done", command=close).grid(row=8, column=0, columnspan=2,
+        ttk.Button(body, text="Done", command=close).grid(row=10, column=0, columnspan=2,
                                                           sticky="e", pady=(px(16), 0))
         win.protocol("WM_DELETE_WINDOW", close)
         win.bind("<Escape>", lambda e: close())
@@ -3351,6 +3660,19 @@ class App(tk.Tk):
         with self.lock:
             self.cfg["settings"]["seconds_between_launches"] = v
         self.persist()
+
+    def save_keep_logs(self):
+        try:
+            v = max(1, min(90, int(self.keep_logs.get())))
+        except (tk.TclError, ValueError):
+            return
+        if v == self.cfg["settings"].get("log_keep_days"):
+            return
+        with self.lock:
+            self.cfg["settings"]["log_keep_days"] = v
+        self.persist()
+        if self.activity.cleanup(v):
+            self.render_log()
 
     def save_interval(self):
         try:
@@ -3611,7 +3933,7 @@ if __name__ == "__main__":
         print("This only runs on Windows.")
         sys.exit(1)
     enable_dpi_awareness()
-    # own taskbar identity, so Windows shows the window's feather icon instead of pythonw's
+    # own taskbar identity, so Windows shows the app logo instead of pythonw's
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     except (AttributeError, OSError):

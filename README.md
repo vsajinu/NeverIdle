@@ -20,7 +20,7 @@ A small Windows app that runs several Roblox accounts at once and keeps them in 
 - **Launch Selected** launches only the selected accounts, without turning on auto-rejoin. **Select All** selects every account.
 - **Online dots** show which accounts are in game (green) or online (blue), even when auto-rejoin is off.
 - **Game names** are looked up and shown next to each account, with **Public** or **Private server**.
-- **Stats at the top** show how many accounts there are and how many are online. The bottom line says **Idle** or **LIVE**.
+- **Activity log** with a level on every line (SUCCESS, INFO, WARNING, ERROR, RETRY). Search past events, filter by account or show errors only, right-click to copy a line, export a sanitized copy (usernames and private details removed) and collapse the panel. Old days are deleted automatically (**⚙ Settings → Keep logs**). The bottom line says **Idle** or **LIVE**.
 - **Add accounts by cookie or by logging in.** **Add ▾ → Log in with browser** opens a Chrome window: log in normally and the account is added.
 - **Browser** opens Chrome already logged in as the selected account. Each account has its own Chrome profile.
 - **Per-account game:** a public game (place ID or link) or a private server link. Each account can also launch maximized.
