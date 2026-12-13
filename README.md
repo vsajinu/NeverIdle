@@ -5,7 +5,7 @@ Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox
 > Not affiliated with or endorsed by Roblox Corporation. Running multiple accounts and
 > automating joins may break Roblox's Terms of Use. Use it at your own risk.
 
-**[⤓ Download the latest installer](https://github.com/vsajinu/NeverIdle/releases/latest)** (Windows 10/11, no Python needed)
+**[⤓ Download the latest installer](https://github.com/vsajinu/NeverIdle/releases/latest)** (Windows 10/11)
 
 ## Download
 
