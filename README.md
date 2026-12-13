@@ -1,6 +1,6 @@
-# Roblox Multi-Account Rejoiner
+# NeverIdle
 
-A small Windows app that runs several Roblox accounts at once and keeps them in game.
+Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox accounts at once and keeps them in game.
 
 ![The app with 8 accounts, all of them in game (usernames hidden)](docs/screenshot.png)
 

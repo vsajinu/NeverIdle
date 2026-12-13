@@ -1,5 +1,5 @@
 """
-Roblox Auto Rejoiner (Windows) - desktop app
+NeverIdle - Roblox multi-account auto rejoiner (Windows desktop app)
 
 - Add accounts by cookie, give each one its own game:
     * public game (place ID or game link), or
@@ -49,7 +49,7 @@ except ImportError:
     messagebox.showerror("Missing packages", "Run this first:\n\npip install requests psutil")
     sys.exit(1)
 
-APP_TITLE = "Roblox Auto Rejoiner"
+APP_TITLE = "NeverIdle"
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
 LOG_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "logs"
@@ -382,7 +382,9 @@ def status_tag(text):
 BLUE = "#60a5fa"
 # level -> (label, color). Shown as "● SUCCESS" etc. in the activity log.
 LOG_LEVELS = {"success": ("SUCCESS", GREEN), "info": ("INFO", BLUE), "warning": ("WARNING", YELLOW),
-              "error": ("ERROR", RED), "retry": ("RETRY", ACCENT_HOVER)}
+              "error": ("ERROR", RED), "retry": ("RETRY", ACCENT_HOVER),
+              "plain": ("", FG)}  # plain: just the time and the message (the 10-minute heartbeat)
+HEARTBEAT_TEXT = "All good - rejoiner is running"
 ACTIVITY_DIR = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "RobloxAutoRejoiner" / "activity"
 
 
@@ -439,8 +441,10 @@ class ActivityLog:
                 for line in f.read_text(encoding="utf-8").splitlines():
                     try:
                         e = json.loads(line)
-                        self.entries.append({"id": 0, "t": float(e["t"]), "lv": e.get("lv", "info"),
-                                             "n": e.get("n", ""), "m": e.get("m", "")})
+                        m = e.get("m", "")
+                        lv = "plain" if m.startswith(HEARTBEAT_TEXT) else e.get("lv", "info")
+                        self.entries.append({"id": 0, "t": float(e["t"]), "lv": lv,
+                                             "n": e.get("n", ""), "m": m})
                     except (ValueError, KeyError, TypeError):
                         continue
             except OSError:
@@ -1361,7 +1365,8 @@ WEB_PAGE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a1222">
-<title>Auto Rejoiner</title>
+<title>NeverIdle</title>
+<meta name="apple-mobile-web-app-title" content="NeverIdle">
 <link rel="icon" type="image/png" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon.png">
 <style>
@@ -1460,7 +1465,7 @@ WEB_PAGE = """<!DOCTYPE html>
            opacity:0; transition:opacity .2s; pointer-events:none; }
 </style></head>
 <body>
-<header><img src="/icon.png" alt=""><h1>Auto Rejoiner</h1><span id="state" class="pill">…</span></header>
+<header><img src="/icon.png" alt=""><h1>NeverIdle</h1><span id="state" class="pill">…</span></header>
 <div id="msg"></div>
 <div class="tabs"><button class="on" data-v="home">Home</button><button data-v="stats">Stats</button></div>
 
@@ -1528,7 +1533,8 @@ function hl(text) {
   return out + t.slice(i);
 }
 function line(l) {
-  return `<div class="l" data-id="${l.id}"><span class="t">${l.time}</span> <span class="lv-${l.lv}">● ${l.label.padEnd(8, ' ')}</span>` +
+  const tag = l.label ? '● ' + l.label.padEnd(8, ' ') : ' '.repeat(10);   // plain lines: no dot or label
+  return `<div class="l" data-id="${l.id}"><span class="t">${l.time}</span> <span class="lv-${l.lv}">${tag}</span>` +
          (l.name ? `<span class="nm">${hl(l.name)}</span>  ` : '') + `<span class="${l.lv === 'error' ? 'm-error' : ''}">${hl(l.m)}</span></div>`;
 }
 let lastDay = null;
@@ -1552,6 +1558,8 @@ function withDay(l) {
   return h + line(l);
 }
 function addLogs(newLogs) {
+  const lastId = logs.length ? logs[logs.length - 1].id : 0;
+  newLogs = newLogs.filter(l => l.id > lastId);   // never show the same event twice
   if (!newLogs.length) return;
   const box = $('log'), atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
   logs = logs.concat(newLogs).slice(-1000);
@@ -1648,7 +1656,10 @@ $('accs').onclick = e => {
   send(cmd, id, {rejoin: 'Rejoining ' + n, toggle: 'Done', close: 'Closing ' + n}[cmd]);
 };
 
+let ticking = false;
 async function tick() {
+  if (ticking) return;   // one request at a time, or two answers both add the same events
+  ticking = true;
   try {
     const r = await fetch(`/api/state?since=${since}&boot=${boot}&cleared=${cleared}`, {headers: {'X-Key': key}, cache: 'no-store'});
     if (r.status === 403) { showMsg('Wrong or missing key. Open the full link from the app (⚙ Settings → Phone view).'); return; }
@@ -1667,7 +1678,7 @@ async function tick() {
     since = d.last; boot = d.boot; cleared = String(d.cleared);
   } catch (e) {
     if (++failed >= 2) showMsg("Can't reach the PC. Is the app open, and is your phone on the same Wi-Fi or on Tailscale?");
-  }
+  } finally { ticking = false; }
 }
 function showMsg(t) { $('msg').textContent = t; $('msg').style.display = 'block'; }
 if (location.hash === '#stats') document.querySelector('[data-v=stats]').click();
@@ -2042,7 +2053,7 @@ class Engine(threading.Thread):
         enabled = [a for a in self.app.snapshot_accounts() if a["enabled"]]
         in_game = sum(1 for a in enabled
                       if self.st(a["id"])["pid"] and self.st(a["id"])["in_game"])
-        self.log(level="success", text=f"All good - rejoiner is running and functioning "
+        self.log(level="plain", text=f"{HEARTBEAT_TEXT} and functioning "
                  f"({in_game}/{len(enabled)} account(s) in game).")
 
     def adopt_existing(self):
@@ -3254,7 +3265,7 @@ class App(tk.Tk):
         lv = e["lv"] if e["lv"] in LOG_LEVELS else "info"
         label, _ = LOG_LEVELS[lv]
         box.insert("end", time.strftime("%H:%M:%S", time.localtime(e["t"])) + "  ", ("time", "line"))
-        box.insert("end", "● ", ("lv_" + lv, "line"))
+        box.insert("end", "● " if label else "  ", ("lv_" + lv, "line"))
         box.insert("end", f"{label:<8} ", ("lv_" + lv, "line"))
         name = self.shown_name(e["n"])
         if name:
@@ -3412,7 +3423,7 @@ class App(tk.Tk):
         folder = Path.home() / "Downloads"
         if not folder.is_dir():
             folder = Path.home() / "Desktop"
-        path = folder / f"rejoiner-activity-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+        path = folder / f"neveridle-activity-{time.strftime('%Y%m%d-%H%M%S')}.txt"
         try:
             path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         except OSError as e:
