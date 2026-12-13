@@ -34,10 +34,15 @@ $text = [IO.File]::ReadAllText($py)
 $text = [regex]::Replace($text, '(?m)^APP_VERSION = "[\d.]+"', "APP_VERSION = `"$Version`"")
 [IO.File]::WriteAllText($py, $text, (New-Object Text.UTF8Encoding($false)))
 Write-Host "Version: $current -> $Version"
+foreach ($readme in "$src\README.md", "$PSScriptRoot\README.md") {   # "## Preview (Version x.y.z)"
+    $t = [IO.File]::ReadAllText($readme)
+    $t = [regex]::Replace($t, '(?m)^## Preview \(Version [\d.]+\)', "## Preview (Version $Version)")
+    [IO.File]::WriteAllText($readme, $t, (New-Object Text.UTF8Encoding($false)))
+}
 
 # 2. build the exe + installer
 & "$PSScriptRoot\build.ps1"
-$setup = (Resolve-Path "output\NeverIdle-Setup-$Version.exe").Path
+$setup = (Resolve-Path "output\NeverIdle-Setup-$Version.zip").Path  # the installer, zipped
 
 if ($DryRun) { Write-Host "Dry run: built $setup - nothing pushed."; exit 0 }
 
@@ -61,6 +66,6 @@ if ($LASTEXITCODE) {
 }
 
 # 5. public release with the installer
-gh release create $tag $setup --repo vsajinu/NeverIdle --target main --title "NeverIdle $Version" --notes $Message
+gh release create $tag $setup --repo vsajinu/NeverIdle --target main --title "NeverIdle $Version" --notes "$Message`n`nTo install: download NeverIdle-Setup-$Version.zip, unzip it (right-click, Extract All) and run NeverIdle-Setup-$Version.exe."
 if ($LASTEXITCODE) { throw "gh release create failed" }
 Write-Host "Released NeverIdle ${Version}: https://github.com/vsajinu/NeverIdle/releases/tag/$tag"

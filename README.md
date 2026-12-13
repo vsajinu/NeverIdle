@@ -2,8 +2,6 @@
 
 Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox accounts at once and keeps them in game.
 
-![The app with 8 accounts, all of them in game (usernames hidden)](docs/screenshot.png)
-
 > Not affiliated with or endorsed by Roblox Corporation. Running multiple accounts and
 > automating joins may break Roblox's Terms of Use. Use it at your own risk.
 
@@ -37,8 +35,8 @@ Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox
 
 ## Install
 
-1. Download **`NeverIdle-Setup-<version>.exe`** from the [latest release](https://github.com/vsajinu/NeverIdle/releases/latest).
-2. Run it. It installs for your Windows user only (no admin prompt) and adds NeverIdle to the Start menu.
+1. Download **`NeverIdle-Setup-<version>.zip`** from the [latest release](https://github.com/vsajinu/NeverIdle/releases/latest).
+2. Unzip it (right-click → **Extract All**) and run **`NeverIdle-Setup-<version>.exe`**. It installs for your Windows user only (no admin prompt) and adds NeverIdle to the Start menu.
    Windows SmartScreen may say it "protected your PC" because the installer isn't code-signed:
    click **More info → Run anyway**.
 3. NeverIdle opens with a short setup wizard.
@@ -95,3 +93,7 @@ See [BUILDING.md](BUILDING.md).
 ## License
 
 [MIT](LICENSE)
+
+## Preview (Version 1.0.0)
+
+![The app with 8 accounts, all of them in game (usernames hidden)](docs/screenshot.png)

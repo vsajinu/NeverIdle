@@ -1,5 +1,6 @@
 # Builds NeverIdle.exe (PyInstaller) and the installer (Inno Setup) from the source in
-# ..\Rejoiner\app. Output: output\NeverIdle-Setup-<version>.exe
+# ..\Rejoiner\app. Output: output\NeverIdle-Setup-<version>.exe, and the same installer zipped
+# as output\NeverIdle-Setup-<version>.zip (that's what gets published).
 #
 #   powershell -ExecutionPolicy Bypass -File build.ps1
 #
@@ -50,4 +51,6 @@ if (-not $iscc) { throw "Inno Setup 6 not found (winget install JRSoftware.InnoS
 if ($LASTEXITCODE) { throw "Inno Setup failed" }
 
 $out = "output\NeverIdle-Setup-$version.exe"
-Write-Host ("Done: {0} ({1:N1} MB)" -f (Resolve-Path $out), ((Get-Item $out).Length / 1MB))
+$zip = "output\NeverIdle-Setup-$version.zip"
+Compress-Archive -Path $out -DestinationPath $zip -CompressionLevel Optimal -Force
+Write-Host ("Done: {0} ({1:N1} MB)" -f (Resolve-Path $zip), ((Get-Item $zip).Length / 1MB))

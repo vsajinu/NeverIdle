@@ -15,10 +15,10 @@ powershell -ExecutionPolicy Bypass -File release.ps1 -Version 1.0.1 -Message "wh
 It does everything, in order:
 
 1. Sets `APP_VERSION` in `rejoiner_gui.py` to the new version.
-2. Builds `NeverIdle.exe` and `output\NeverIdle-Setup-1.0.1.exe`.
+2. Builds `NeverIdle.exe` and the installer, zipped as `output\NeverIdle-Setup-1.0.1.zip`.
 3. Commits all changes in `Rejoiner\app` with your message, tags it `v1.0.1` and pushes to NeverIdle-Source.
 4. Pushes any changes in this folder to this repo.
-5. Publishes release `v1.0.1` here with the installer attached (your message is the release notes).
+5. Publishes release `v1.0.1` here with the zipped installer attached (your message is the release notes).
 
 Everyone running NeverIdle sees an **Update to v1.0.1** button the next time they open it.
 
