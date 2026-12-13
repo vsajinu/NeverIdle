@@ -25,7 +25,9 @@ $tag = "v$Version"
 $current = (Select-String -Path $py -Pattern '^APP_VERSION = "([\d.]+)"').Matches[0].Groups[1].Value
 if ([version]$Version -lt [version]$current) { throw "Version $Version is lower than the current $current" }
 if (-not $DryRun) {
-    gh release view $tag --repo vsajinu/NeverIdle 2>$null | Out-Null
+    # through cmd: "release not found" on stderr is the expected answer here, and
+    # Windows PowerShell would treat it as a fatal error under ErrorActionPreference Stop
+    cmd /c "gh release view $tag --repo vsajinu/NeverIdle >nul 2>nul"
     if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists - pick a higher version" }
 }
 

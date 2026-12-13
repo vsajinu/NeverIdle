@@ -47,8 +47,14 @@ $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
           "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
           "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup 6 not found (winget install JRSoftware.InnoSetup)" }
-& $iscc /Q "/DAppVersion=$version" installer.iss
-if ($LASTEXITCODE) { throw "Inno Setup failed" }
+# antivirus / OneDrive sometimes hold the new installer for a moment ("EndUpdateResource failed"): retry
+foreach ($try in 1..4) {
+    & $iscc /Q "/DAppVersion=$version" installer.iss
+    if (-not $LASTEXITCODE) { break }
+    if ($try -eq 4) { throw "Inno Setup failed" }
+    Write-Host "Inno Setup failed (try $try), retrying..."
+    Start-Sleep -Seconds 5
+}
 
 $out = "output\NeverIdle-Setup-$version.exe"
 $zip = "output\NeverIdle-Setup-$version.zip"
