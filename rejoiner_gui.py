@@ -1405,11 +1405,15 @@ WEB_PAGE = """<!DOCTYPE html>
   .dot.game { background:#22c55e; } .dot.online { background:#3b82f6; }
   .good { color:var(--good); } .warn { color:var(--warn); } .bad { color:var(--bad); } .idle { color:var(--dim); }
   #logCard { flex:1 1 0; }
-  .tools { display:flex; gap:6px; flex:none; margin-bottom:6px; }
-  .tools input, .tools select { min-width:0; font-family:inherit; font-size:13px; color:var(--fg); background:var(--field);
-          border:1px solid var(--border); border-radius:10px; padding:6px 9px; outline:none; }
-  .tools input { flex:1; } .tools input:focus { border-color:var(--violet); }
-  .tools select { max-width:36%; }
+  /* search gets its own full-width row; the filters sit in a row under it */
+  .tools { display:flex; flex-wrap:wrap; gap:6px; flex:none; margin-bottom:6px; }
+  .tools input, .tools select { min-width:0; font-family:inherit; color:var(--fg); background:var(--field);
+          border:1px solid var(--border); outline:none; }
+  .tools input { flex:1 1 100%; font-size:16px; border-radius:12px; padding:8px 12px; }  /* 16px: no iPhone zoom */
+  .tools input::placeholder { color:var(--faint); }
+  .tools input:focus { border-color:var(--violet); }
+  .tools select { flex:0 1 auto; max-width:46%; font-size:12px; font-weight:600; border-radius:99px; padding:6px 10px;
+                  text-overflow:ellipsis; }
   .chip { font-family:inherit; font-size:12px; font-weight:600; color:var(--dim); background:var(--field); border:1px solid var(--border);
           border-radius:99px; padding:6px 10px; white-space:nowrap; }
   .chip.on { color:#fff; background:#3a1626; border-color:var(--bad); }
