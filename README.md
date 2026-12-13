@@ -11,32 +11,6 @@ Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox
 
 To download, click on [releases](https://github.com/vsajinu/NeverIdle/releases) and download the latest rar (usually at the top), once it's downloaded extract it onto a folder on your desktop somewhere and then run it.
 
-## Features
-
-- **Multiple Roblox windows at once**, one account each.
-- **Auto-rejoin** (press **Start**). Every few seconds it checks each window and rejoins the account if:
-  - the window crashed, closed or froze
-  - the account was disconnected or kicked, or the server shut down
-  - the window sits on the Roblox home screen instead of a game
-  - the window never got into a game
-
-  If the internet drops, it waits for it to come back.
-- **Launch Selected** launches only the selected accounts, without turning on auto-rejoin. **Select All** selects every account.
-- **Online dots** show which accounts are in game (green) or online (blue), even when auto-rejoin is off.
-- **Game names** are looked up and shown next to each account, with **Public** or **Private**.
-- **Activity log** with a level on every line (SUCCESS, INFO, WARNING, ERROR, RETRY). Search past events, filter by account or show errors only, right-click to copy a line, export a sanitized copy (usernames and private details removed) and collapse the panel. Old days are deleted automatically (**⚙ Settings → Keep logs**). The bottom line says **Idle** or **LIVE**.
-- **Add accounts by cookie or by logging in.** **Add ▾ → Log in with browser** opens a Chrome window: log in normally and the account is added.
-- **Browser** opens Chrome already logged in as the selected account. Each account has its own Chrome profile.
-- **Per-account game:** a public game (place ID or link) or a private server link. Each account can also launch maximized.
-- **Per-account FPS cap.** Set it in **Edit** (leave it blank for no cap).
-- **Kill** closes the selected accounts' Roblox windows. With every account selected it reads **Kill All** and closes every Roblox window. **Hide Usernames** is there for screen sharing.
-- **Cleans up Roblox's tray icons.** It closes Roblox's leftover background tray processes, but never the one Roblox still needs.
-- **Statistics** (chart button, bottom right, next to the gear): current session uptime, total playtime today, successful and failed rejoins, connection uptime, last disconnect, longest uninterrupted session and average recovery time, overall and per account. Saved on your PC for 30 days.
-- **⚙ Settings** (gear, bottom right) holds the check interval, the gap between launches, the rounded "bubbly" look, the phone view, **Start With Windows**, **Start Rejoining When NeverIdle Opens** (so it runs unattended after a restart) and the setup wizard.
-- **Setup wizard** on first launch: add your accounts and pick the startup options. Run it again from **⚙ Settings**.
-- **Update notifications:** when a new version is released, an **Update** button appears in the bottom right.
-- **Optional phone view** shows statuses and the log on your phone, and can start/stop auto-rejoin and rejoin, enable or close accounts: on the same Wi-Fi, or from anywhere with [Tailscale](https://tailscale.com/) installed on both the PC and the phone. It's off by default; turn it on in **⚙ Settings**.
-
 ## Getting started
 
 The setup wizard walks you through this on first launch.
@@ -72,6 +46,29 @@ See [BUILDING.md](BUILDING.md).
 ## License
 
 [MIT](LICENSE)
+
+## Features
+
+| Feature | Description | How to |
+|:---|:---:|---:|
+| Multiple Windows | Run several Roblox windows at once, one account each | **Open NeverIdle before Roblox** so Roblox allows more than one window |
+| Auto-Rejoin | Checks every window every few seconds and rejoins the account if it crashed, closed, froze, got disconnected or kicked, sits on the home screen, or never got into a game. If the internet drops, it waits for it to come back | Press **Start** |
+| Launch Selected | Launches only the accounts you pick, without turning on auto-rejoin | Select accounts, then press **Launch Selected** (**Select All** selects every account) |
+| Online Dots | Shows which accounts are **in game** (green) or **online** (blue), even when auto-rejoin is off | Always on |
+| Game Names | Looks up each account's game and shows it with **Public** or **Private** | Always on |
+| Add Accounts | Add an account by logging in normally or by pasting its cookie | **Add ▾ → Log In With Browser**, or **Add With Cookie** |
+| Browser | Opens Chrome already logged in as the account, with its own profile per account | Select an account, then press **Browser** |
+| Per-Account Game | Each account can have its own public game or private server, and can launch maximized | Select an account, then press **Edit** |
+| Per-Account FPS Cap | Limits the frame rate of each account's window | **Edit**, leave it blank for no cap |
+| Kill | Closes the selected accounts' Roblox windows. With every account selected it reads **Kill All** and closes every Roblox window | Select accounts, then press **Kill** |
+| Hide Usernames | Hides account names for screen sharing | Tick **Hide Usernames** |
+| Activity Log | Every event with its level (SUCCESS, INFO, WARNING, ERROR, RETRY). Search, filter by account, show errors only, export a sanitized copy (usernames and private details removed) or clear it | The **Activity** panel at the bottom |
+| Tray Cleanup | Closes Roblox's leftover background tray processes, but never the one Roblox still needs | Automatic |
+| Statistics | Session uptime, playtime today, successful and failed rejoins, connection uptime, longest session and average recovery time, overall and per account. Kept for 30 days | The **chart button**, bottom right |
+| Phone View | See statuses and the log on your phone, and start, stop, rejoin, enable or close accounts. Works on the same Wi-Fi, or anywhere with [Tailscale](https://tailscale.com/) | **⚙ Settings → Phone View** (off by default) |
+| Start With Windows | Opens NeverIdle when you sign in, and can start rejoining on its own, so it runs unattended after a restart | **⚙ Settings → Start With Windows** and **Start Rejoining When NeverIdle Opens** |
+| Setup Wizard | Walks you through adding accounts and picking startup options on first launch | Run it again from **⚙ Settings** |
+| Update Notifications | An **Update** button appears when a new version is released | Bottom right of the app |
 
 ## Preview (Version 1.0.2)
 
