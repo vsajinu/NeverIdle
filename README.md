@@ -2,7 +2,7 @@
 
 A small Windows app that runs several Roblox accounts at once and keeps them in game.
 
-![The app with 10 accounts, 6 of them in game (usernames hidden)](docs/screenshot.png)
+![The app with 10 accounts, 6 of them online (usernames hidden)](docs/screenshot.png)
 
 > Not affiliated with or endorsed by Roblox Corporation. Running multiple accounts and
 > automating joins may break Roblox's Terms of Use. Use it at your own risk.
@@ -17,13 +17,17 @@ A small Windows app that runs several Roblox accounts at once and keeps them in 
   - the window never got into a game
 
   If the internet drops, it waits for it to come back.
-- **Rejoin selected** launches only the selected accounts, without turning on auto-rejoin.
+- **Launch Selected** launches only the selected accounts, without turning on auto-rejoin. **Select All** selects every account.
 - **Online dots** show which accounts are in game (green) or online (blue), even when auto-rejoin is off.
+- **Game names** are looked up and shown next to each account, with **Public** or **Private server**.
+- **Stats at the top** show how many accounts there are, how many are online and how many have issues. The bottom line says **Idle** or **LIVE**.
 - **Add accounts by cookie or by logging in.** **Add ▾ → Log in with browser** opens a Chrome window: log in normally and the account is added.
 - **Browser** opens Chrome already logged in as the selected account. Each account has its own Chrome profile.
 - **Per-account game:** a public game (place ID or link) or a private server link. Each account can also launch maximized.
+- **Per-account FPS cap.** Set it in **Edit** (leave it blank for no cap). See [FPS cap](#fps-cap) below.
 - **Kill all** closes every Roblox window. **Hide Usernames** is there for screen sharing.
 - **Cleans up Roblox's tray icons.** It closes Roblox's leftover background tray processes, but never the one Roblox still needs.
+- **⚙ Settings** (gear, bottom right) holds the check interval, the gap between launches, the rounded "bubbly" look and the phone view.
 - **Optional phone view** shows statuses and the log on your phone (same Wi-Fi). It's off by default; turn it on in **⚙ Settings**.
 
 ## Install
@@ -40,11 +44,24 @@ Google Chrome (or Microsoft Edge) is needed for the **Browser** and **Log in wit
 
 1. **Add ▾ → Log in with browser** and log in. Or use **Add with cookie** and paste the account's `.ROBLOSECURITY` cookie.
 2. Pick the game: a place ID or game link, or a private server link. Then press **Save**.
-3. Press **Start** to keep every enabled account in game. Or select some accounts and press **Rejoin selected** to launch just those.
+3. Press **Start** to keep every enabled account in game. Or select some accounts and press **Launch Selected** to launch just those.
 
 Drag accounts to reorder them. The top one launches first.
 
 **Open this app before Roblox.** It needs to start first for Roblox to allow more than one window.
+
+## FPS cap
+
+Roblox has no FPS setting for a single window: every client reads the same settings when it
+starts. So just before an account launches, the app writes that account's cap into Roblox's
+**Maximum Frame Rate** setting and the `DFIntTaskSchedulerTargetFps` fast flag. Accounts are
+launched one at a time, so each window starts with its own cap. Your own frame rate setting is
+saved and put back when an account with no cap launches.
+
+- Sometimes Roblox hands a launch to a background process that started earlier. That window can
+  keep the cap it started with. **Kill all** and launch again to fix it.
+- Roblox now limits which fast flags it accepts, so the flag may be ignored. The cap then comes
+  only from the in-game setting, which reliably works for its own values (such as 30, 60 or 144).
 
 ## Your accounts are stored on your PC
 

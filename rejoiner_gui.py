@@ -397,6 +397,7 @@ def load_config():
             "link_code": a.get("link_code", top_code) or "",
             "enabled": a.get("enabled", True),
             "fullscreen": bool(a.get("fullscreen", False)),
+            "fps_cap": clean_fps(a.get("fps_cap")),
         })
     return {
         "settings": {**DEFAULT_SETTINGS, **cfg.get("settings", {})},
@@ -1474,6 +1475,7 @@ class Engine(threading.Thread):
                      "were open), so this launch will probably fail. Close EVERY Roblox window "
                      "once to reset it.", acc["name"])
         before = roblox_pids()
+        apply_fps_cap(acc.get("fps_cap"))
         os.startfile(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")))
         if acc.get("fullscreen") and st["uid"]:
             fullscreen_when_ready(st["uid"])
@@ -1702,8 +1704,93 @@ def fullscreen_when_ready(uid, timeout=180):
     threading.Thread(target=run, daemon=True).start()
 
 
+# ------------------------------------------------------------------ FPS cap
+# Roblox has no per-window FPS option: every client reads the same settings files
+# when it starts. Launches happen one at a time, so each account's cap is written just
+# before its launch and the client picks it up.
+ROBLOX_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox"
+FPS_STATE = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "RobloxAutoRejoiner" / "fps_state.json"
+FPS_FLAG = "DFIntTaskSchedulerTargetFps"
+FPS_XML_RE = re.compile(r'(<int name="FramerateCap">)(-?\d+)(</int>)')
+_fps_lock = threading.Lock()
+
+
+def clean_fps(v):
+    """A cap of 1..1000 FPS, or None for no cap (Roblox's own setting)."""
+    try:
+        v = int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+    return v if 1 <= v <= 1000 else None
+
+
+def _set_fps_flag(cap):
+    for ver in ROBLOX_DIR.glob("Versions/*/"):
+        if not (ver / "RobloxPlayerBeta.exe").exists():
+            continue
+        f = ver / "ClientSettings" / "ClientAppSettings.json"
+        try:
+            data = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        if cap:
+            data[FPS_FLAG] = cap
+        elif FPS_FLAG in data:
+            del data[FPS_FLAG]
+        else:
+            continue
+        try:
+            f.parent.mkdir(exist_ok=True)
+            f.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+
+def _set_fps_setting(cap):
+    """Roblox's in-game "Maximum Frame Rate". Remembers the user's own value and puts it
+    back for accounts with no cap (unless they changed it in game since)."""
+    f = ROBLOX_DIR / "GlobalBasicSettings_13.xml"
+    try:
+        text = f.read_text(encoding="utf-8")
+        state = json.loads(FPS_STATE.read_text(encoding="utf-8")) if FPS_STATE.exists() else {}
+    except (OSError, ValueError):
+        return
+    m = FPS_XML_RE.search(text)
+    if not m:
+        return
+    cur = int(m.group(2))
+    if cap:
+        if state.get("written") != cur:  # not ours: it's the user's own setting
+            state["original"] = cur
+        new, state["written"] = cap, cap
+    else:
+        if "original" not in state or state.get("written") != cur:
+            return
+        new, state = state["original"], {}
+    if new != cur:
+        try:
+            f.write_text(FPS_XML_RE.sub(lambda x: f"{x.group(1)}{new}{x.group(3)}", text, 1),
+                         encoding="utf-8")
+        except OSError:
+            return
+    try:
+        FPS_STATE.parent.mkdir(parents=True, exist_ok=True)
+        FPS_STATE.write_text(json.dumps(state), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def apply_fps_cap(cap):
+    """Set (or clear) the FPS cap the next Roblox client will start with."""
+    with _fps_lock:
+        _set_fps_flag(clean_fps(cap))
+        _set_fps_setting(clean_fps(cap))
+
+
 def quick_launch(acc):
-    """Launch this account into its game, nothing else (used by Rejoin selected when
+    """Launch this account into its game, nothing else (used by Launch Selected when
     auto-rejoin is off). First closes any Roblox window already logged into it: two
     windows on one account keep kicking each other."""
     if not acc.get("place_id"):
@@ -1715,6 +1802,7 @@ def quick_launch(acc):
     if old:
         time.sleep(2)
     ticket = get_auth_ticket(acc["cookie"])
+    apply_fps_cap(acc.get("fps_cap"))
     os.startfile(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")))
     if acc.get("fullscreen"):
         fullscreen_when_ready(uid)
@@ -1817,11 +1905,19 @@ class AccountDialog(tk.Toplevel):
         ttk.Checkbutton(opts, text="Launch maximized (fills the screen)", variable=self.fullscreen).pack(
             side="left", padx=(px(18), 0))
 
+        fps = ttk.Frame(body)
+        fps.grid(row=4, column=1, columnspan=2, sticky="w", padx=(px(8), px(0)), pady=(px(6), px(0)))
+        ttk.Label(fps, text="FPS cap").pack(side="left")
+        self.fps = ttk.Spinbox(fps, from_=0, to=1000, increment=5, width=6)
+        self.fps.pack(side="left", padx=(px(6), px(6)))
+        self.fps.set(acc.get("fps_cap") or "")
+        ttk.Label(fps, text="blank = no cap (Roblox's own setting)", foreground=FG_DIM).pack(side="left")
+
         self.game = GameFrame(body, acc.get("place_id"), acc.get("link_code", ""))
-        self.game.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(px(10), px(0)))
+        self.game.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(px(10), px(0)))
 
         btns = ttk.Frame(body)
-        btns.grid(row=5, column=0, columnspan=3, sticky="e", pady=(px(12), px(0)))
+        btns.grid(row=6, column=0, columnspan=3, sticky="e", pady=(px(12), px(0)))
         ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right")
         ttk.Button(btns, text="Save", command=self.save).pack(side="right", padx=px(6))
         self.bind("<Escape>", lambda e: self.destroy())
@@ -1848,6 +1944,12 @@ class AccountDialog(tk.Toplevel):
         if not cookie:
             messagebox.showerror("Missing cookie", "Paste the account's .ROBLOSECURITY cookie.", parent=self)
             return
+        fps_text = self.fps.get().strip()
+        fps_cap = clean_fps(fps_text)
+        if fps_text not in ("", "0") and not fps_cap:
+            messagebox.showerror("FPS cap", "Enter a number from 1 to 1000, or leave it blank for no cap.",
+                                 parent=self)
+            return
         try:
             place, code = self.game.resolve(cookie)
         except Exception as e:
@@ -1862,7 +1964,7 @@ class AccountDialog(tk.Toplevel):
             name = self.old_name or "account"
         self.result = {"name": name, "cookie": cookie, "place_id": place,
                        "link_code": code, "enabled": self.enabled.get(),
-                       "fullscreen": self.fullscreen.get()}
+                       "fullscreen": self.fullscreen.get(), "fps_cap": fps_cap}
         self.destroy()
 
 
@@ -1934,9 +2036,9 @@ class App(tk.Tk):
                       text="keeps every alt in game, 24/7", fill="#d6ccff", font=(FONT, 9))
         # stat pills, right to left
         x = w - px(14)
-        for label, value, color in [("issues", self.stats["issues"], PINK),
-                                    ("in game", self.stats["running"], GREEN),
-                                    ("accounts", self.stats["total"], CYAN)]:
+        for label, value, color in [("Issues", self.stats["issues"], PINK),
+                                    ("Online", self.stats["running"], GREEN),
+                                    ("Accounts", self.stats["total"], CYAN)]:
             text = f"{value}  {label}"
             tid = c.create_text(0, 0, text=text, font=(FONT, 9, "bold"), fill=FG, anchor="e")
             bx1, _, bx2, _ = c.bbox(tid)
@@ -1979,8 +2081,8 @@ class App(tk.Tk):
         gap = (px(6), 0)  # same space between every toolbar item
         for text, cmd in [("✎  Edit", self.edit), ("✕  Remove", self.remove),
                           ("⏻  On / Off", self.toggle), ("🌐  Browser", self.open_browser),
-                          ("☑  Select all", self.select_all),
-                          ("⟳  Rejoin selected", self.rejoin_selected)]:
+                          ("☑  Select All", self.select_all),
+                          ("⟳  Launch Selected", self.rejoin_selected)]:
             ttk.Button(top, text=text, command=cmd).pack(side="left", padx=gap)
         self.hide_names = tk.BooleanVar(value=self.cfg["hide_usernames"])
         # drawn checkbox (full size on any DPI, real checkmark like Account Manager)
@@ -2009,7 +2111,7 @@ class App(tk.Tk):
         foot.pack(side="bottom", fill="x", padx=px(14), pady=(px(0), px(8)))
         self.dot = tk.Label(foot, text="●", bg=BG, fg=FG_DIM, font=(FONT, 11))
         self.dot.pack(side="left")
-        self.bar = tk.Label(foot, text="idle", bg=BG, fg=FG_DIM, font=(FONT, 9), anchor="w")
+        self.bar = tk.Label(foot, text="Idle", bg=BG, fg=FG_DIM, font=(FONT, 9), anchor="w")
         self.bar.pack(side="left", padx=(px(4), px(0)))
         # settings live behind the gear (bottom right)
         self.bubbly_var = tk.BooleanVar(value=self.cfg["bubbly"])
@@ -2460,7 +2562,7 @@ class App(tk.Tk):
         self.persist()
         self.watcher.wake.set()
         if self.engine and (acc["place_id"], acc["link_code"]) != (dlg.result["place_id"], dlg.result["link_code"]):
-            self.write_log(f"[{dlg.result['name']}] New game saved. Click 'Rejoin selected' to switch now.")
+            self.write_log(f"[{dlg.result['name']}] New game saved. Click 'Launch Selected' to switch now.")
 
     def remove(self):
         sel = self.selected()
@@ -2663,7 +2765,7 @@ class App(tk.Tk):
                                            "error codes, frozen windows & home-screen idlers")
             self.pulse()
         else:
-            self.bar.configure(fg=FG_DIM, text="idle  ·  hit Start to send it 🚀")
+            self.bar.configure(fg=FG_DIM, text="Idle")
             self.dot.configure(fg=FG_DIM)
 
     def rejoin_selected(self):
