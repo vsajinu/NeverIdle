@@ -101,6 +101,6 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 
 [MIT](LICENSE)
 
-## Preview (Version 1.0.0)
+## Preview (Version 1.0.1)
 
 ![The app with 8 accounts, all of them in game (usernames hidden)](docs/screenshot.png)
