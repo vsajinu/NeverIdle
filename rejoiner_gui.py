@@ -3048,7 +3048,7 @@ class OnboardingWizard(tk.Toplevel):
         self.check("🖥  Start With Windows", "Opens NeverIdle (minimized) when you log in to Windows.",
                    startup_enabled, lambda: self.app.set_startup(not startup_enabled()))
         self.check("▶  Start Rejoining When NeverIdle Opens",
-                   "Presses Start for you, so it keeps going on its own after a restart.",
+                   "Presses start for you, so it keeps going on its own after a restart.",
                    lambda: self.app.cfg["settings"].get("auto_start", False), self.app.flip_auto_start)
         self.check("📱  Phone View", "See and control NeverIdle from your phone. The link is in ⚙ Settings.",
                    lambda: bool(self.app.cfg["web"].get("enabled")),
@@ -3058,7 +3058,7 @@ class OnboardingWizard(tk.Toplevel):
         self.label("You're All Set 🎉", 18, bold=True)
         self.label("Here's the short version:", 10, FG_DIM, pady=(px(4), px(14)))
         for line in ("▶  Start keeps every enabled account in game, rejoining whenever one drops.",
-                     "☠  Kill closes the accounts you select (Select All, then Kill, closes every window).",
+                     "☠  Kill closes the accounts you select (select all, then kill, closes every window).",
                      "📊  The chart button shows uptime, rejoins and recovery times.",
                      "⚙  Settings has the phone link, timings, startup options and this wizard."):
             self.label(line, 10, pady=(0, px(8)))
@@ -3133,7 +3133,7 @@ class App(tk.Tk):
             self.write_log("WARNING: Roblox was already open when this app started. Close every Roblox "
                            "window and reopen this app, or Roblox will only allow one window.")
         else:
-            self.write_log("Ready. Add your accounts, then press Start.")
+            self.write_log("Ready. Add your accounts, then press start.")
 
         self.wizard = None
         if not self.cfg.get("onboarded"):
@@ -3915,8 +3915,8 @@ class App(tk.Tk):
         rows = self.stats_rows()
         tot = {k: sum(r[1][k] for r in rows) for k in ("play", "expected", "up", "ok", "fail", "rec")}
         v = {}
-        v["session"] = ((fmt_dur(time.time() - self.session_started), "since you pressed Start")
-                        if self.session_started else ("Idle", "press Start to begin"))
+        v["session"] = ((fmt_dur(time.time() - self.session_started), "since you pressed start")
+                        if self.session_started else ("Idle", "press start to begin"))
         in_now = sum(1 for r in rows if r[2] is not None)
         v["play"] = (fmt_dur(tot["play"]), f"all accounts  ·  {in_now} in game now")
         v["ok"] = (str(tot["ok"]), "back in game after a disconnect")
@@ -4302,7 +4302,7 @@ class App(tk.Tk):
         check_row(12, "  🖥 Start With Windows", "Opens NeverIdle (minimized) when you log in to Windows.",
                   startup_enabled, lambda: self.set_startup(not startup_enabled()))
         check_row(14, "  ▶ Start Rejoining When NeverIdle Opens",
-                  "Presses Start for you, so it keeps going on its own after a restart.",
+                  "Presses start for you, so it keeps going on its own after a restart.",
                   lambda: self.cfg["settings"].get("auto_start", False), self.flip_auto_start)
 
         ttk.Label(body, text="🧭  Setup Wizard").grid(row=16, column=0, sticky="w", pady=(px(14), 0))
@@ -4358,7 +4358,7 @@ class App(tk.Tk):
             messagebox.showinfo(APP_TITLE, "Add at least one enabled account first.", parent=self)
             return
         if getattr(self, "oneshot", None) and self.oneshot.is_alive():
-            messagebox.showinfo(APP_TITLE, "Still rejoining the selected accounts - press Start "
+            messagebox.showinfo(APP_TITLE, "Still rejoining the selected accounts - press start "
                                            "again once that's done.", parent=self)
             return
         self.fix_launch_record("They'll be rejoined right after.")
@@ -4385,7 +4385,7 @@ class App(tk.Tk):
         rows, sel = self.tree.get_children(), list(self.tree.selection())
         if not sel:
             messagebox.showinfo(APP_TITLE, "Select the accounts to kill first.\n\n"
-                                           "Select All, then Kill, closes every Roblox window.", parent=self)
+                                           "Select all, then kill, closes every Roblox window.", parent=self)
             return
         if set(sel) == set(rows):
             self.kill_all()
@@ -4609,7 +4609,7 @@ class App(tk.Tk):
                 stale = False
             if stale:
                 self.write_log("Phone: can't start - Roblox's launch record is broken. "
-                               "Tap Close All first, then Start.", level="warning")
+                               "Tap close all first, then start.", level="warning")
                 return
             self.write_log("Start pressed on phone.")
             self.engine = Engine(self)
