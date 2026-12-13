@@ -70,6 +70,6 @@ See [BUILDING.md](BUILDING.md).
 | Setup Wizard | Walks you through adding accounts and picking startup options on first launch | Run it again from **⚙ Settings** |
 | Update Notifications | An **Update** button appears when a new version is released | Bottom right of the app |
 
-## Preview (Version 1.0.2)
+## Preview (Version 1.0.3)
 
 ![The app with 8 accounts (usernames hidden)](docs/screenshot.png)
