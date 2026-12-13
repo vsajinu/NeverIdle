@@ -78,7 +78,6 @@ DEFAULT_SETTINGS = {
     "launch_timeout_sec": 90,
     "min_seconds_between_rejoins": 20,
     "join_timeout_sec": 150,  # launched but never got into a game -> rejoin
-    "log_keep_days": 7,       # activity log history older than this is deleted
     "auto_start": False,      # press Start by itself when the app opens
 }
 # The client logs "setStage: (stage:X)". UGCGame = in a game; LuaApp = sitting in the
@@ -505,34 +504,19 @@ def sanitize(text, names):
 
 
 class ActivityLog:
-    """Activity history: one JSON-lines file per day, so you can search earlier events.
-    Days older than the 'keep logs' setting are deleted automatically."""
+    """This session's activity: one JSON-lines file per day while the app runs.
+    Emptied when the app quits and again when it opens, so old events never show."""
 
     MAX = 2000  # kept in memory / shown at most
 
-    def __init__(self, keep_days):
+    def __init__(self):
         self.entries = []
         self.next_id = 1
         self.cleared = 0  # bumped by clear(), so the phone page knows to start over
-        self.cleanup(keep_days)
-        files = sorted(ACTIVITY_DIR.glob("*.jsonl")) if ACTIVITY_DIR.exists() else []
-        for f in files:
-            try:
-                for line in f.read_text(encoding="utf-8").splitlines():
-                    try:
-                        e = json.loads(line)
-                        m = e.get("m", "")
-                        lv = "plain" if m.startswith(HEARTBEAT_TEXT) else e.get("lv", "info")
-                        self.entries.append({"id": 0, "t": float(e["t"]), "lv": lv,
-                                             "n": e.get("n", ""), "m": m})
-                    except (ValueError, KeyError, TypeError):
-                        continue
-            except OSError:
-                continue
-        self.entries = self.entries[-self.MAX:]
-        for e in self.entries:
-            e["id"] = self.next_id
-            self.next_id += 1
+        # Every launch starts with an empty log. The app also clears it when you quit, but
+        # this catches a crash, Task Manager or a Windows shutdown that skipped that.
+        self.clear()
+        self.cleared = 0
 
     def add(self, level, name, text):
         e = {"id": self.next_id, "t": time.time(), "lv": level, "n": name or "", "m": text}
@@ -563,20 +547,6 @@ class ActivityLog:
             self.entries = self.entries[-self.MAX:]
             return True
         return False
-
-    def cleanup(self, keep_days):
-        cutoff = time.strftime("%Y-%m-%d", time.localtime(time.time() - max(1, keep_days) * 86400))
-        if ACTIVITY_DIR.exists():
-            for f in ACTIVITY_DIR.glob("*.jsonl"):
-                if f.stem < cutoff:
-                    try:
-                        f.unlink()
-                    except OSError:
-                        pass
-        start = time.mktime(time.strptime(cutoff, "%Y-%m-%d")) + 86400
-        before = len(self.entries)
-        self.entries = [e for e in self.entries if e["t"] >= start]
-        return len(self.entries) != before
 
 
 def apply_theme(root):
@@ -3183,7 +3153,7 @@ class App(tk.Tk):
         self.box_off, self.box_on = self.make_checkbox(False), self.make_checkbox(True)
 
         self.web = None
-        self.activity = ActivityLog(self.cfg["settings"]["log_keep_days"])
+        self.activity = ActivityLog()
         self.log_query = ""
         self.log_account = None      # raw account name to show, or None for all
         self.log_errors_only = False
@@ -3962,11 +3932,6 @@ class App(tk.Tk):
         if now - self._stats_saved > 60:
             self._stats_saved = now
             self.stat_store.save()
-            today = time.strftime("%Y-%m-%d")
-            if getattr(self, "_log_day", today) != today:  # new day: drop logs past "keep"
-                if self.activity.cleanup(self.cfg["settings"]["log_keep_days"]):
-                    self.render_log()
-            self._log_day = today
         self.after(5000, self.tick_stats)
 
     def stats_rows(self):
@@ -4316,9 +4281,6 @@ class App(tk.Tk):
             self.interval, 5, 300, self.save_interval)
         row(1, "🚀  Launch Gap (seconds)", "Wait between launching one account and the next.",
             self.delay, 1, 120, self.save_delay)
-        self.keep_logs = tk.IntVar(value=self.cfg["settings"]["log_keep_days"])
-        row(2, "🗂  Keep Logs (days)", "Older activity is deleted automatically.",
-            self.keep_logs, 1, 90, self.save_keep_logs)
 
         bub = tk.Label(body, text="  ✨ Bubbly Look", font=(FONT, 9), bg=BG, fg=FG, compound="left",
                        image=self.box_on if self.bubbly_var.get() else self.box_off, cursor="hand2")
@@ -4338,7 +4300,6 @@ class App(tk.Tk):
         def close():
             self.save_interval()
             self.save_delay()
-            self.save_keep_logs()
             win.destroy()
 
         ttk.Label(body, text="📱  Phone View").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
@@ -4408,19 +4369,6 @@ class App(tk.Tk):
         with self.lock:
             self.cfg["settings"]["seconds_between_launches"] = v
         self.persist()
-
-    def save_keep_logs(self):
-        try:
-            v = max(1, min(90, int(self.keep_logs.get())))
-        except (tk.TclError, ValueError):
-            return
-        if v == self.cfg["settings"].get("log_keep_days"):
-            return
-        with self.lock:
-            self.cfg["settings"]["log_keep_days"] = v
-        self.persist()
-        if self.activity.cleanup(v):
-            self.render_log()
 
     def save_interval(self):
         try:
@@ -4861,6 +4809,10 @@ class App(tk.Tk):
             pass
         try:
             self.stat_store.save()
+        except Exception:
+            pass
+        try:
+            self.activity.clear()  # the next launch starts with an empty log
         except Exception:
             pass
         try:
