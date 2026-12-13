@@ -50,8 +50,15 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-HERE = Path(__file__).resolve().parent
-CONFIG_PATH = HERE / "config.json"
+APP_VERSION = "1.0.0"
+GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
+FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
+HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+RES = Path(getattr(sys, "_MEIPASS", HERE))  # bundled files (logo) inside the exe build
+_LOCAL = Path(os.environ.get("LOCALAPPDATA", str(HERE)))
+DATA_DIR = _LOCAL / "NeverIdle"               # accounts, stats, logs, browser profiles
+OLD_DATA_DIR = _LOCAL / "RobloxAutoRejoiner"  # where versions before 1.0 kept them
+CONFIG_PATH = DATA_DIR / "config.json"
 LOG_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "logs"
 PROC_NAME = "robloxplayerbeta.exe"
 HEARTBEAT_SEC = 10 * 60  # how often the log says "all good"
@@ -70,6 +77,7 @@ DEFAULT_SETTINGS = {
     "min_seconds_between_rejoins": 20,
     "join_timeout_sec": 150,  # launched but never got into a game -> rejoin
     "log_keep_days": 7,       # activity log history older than this is deleted
+    "auto_start": False,      # press Start by itself when the app opens
 }
 # The client logs "setStage: (stage:X)". UGCGame = in a game; LuaApp = sitting in the
 # Roblox app (home page / For you / Charts) instead of a game.
@@ -299,10 +307,81 @@ class DarkMenu:
         win.focus_force()
 
 
-APP_ID = "AutoRejoiner.App.2"  # Windows taskbar identity (groups and pins the app).
-# Changing it makes Windows forget icons it cached for the old one (it kept the old feather).
-APP_ICON = HERE / "logo.ico"        # window, taskbar and pinned icon
-APP_LOGO = HERE / "logo-icon.png"   # same logo as an image (phone page icon)
+APP_ID = "NeverIdle.App"  # Windows taskbar identity (groups and pins the app; the installer's
+# shortcuts carry the same id). Changing it makes Windows forget icons it cached for the old one.
+APP_ICON = RES / "logo.ico"        # window, taskbar and pinned icon
+APP_LOGO = RES / "logo-icon.png"   # same logo as an image (phone page icon, setup wizard)
+
+
+def launch_command(minimized=False):
+    """The command that starts this app: NeverIdle.exe, or pythonw + this script."""
+    if FROZEN:
+        cmd = f'"{sys.executable}"'
+    else:
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        cmd = f'"{pyw if pyw.exists() else sys.executable}" "{Path(__file__).resolve()}"'
+    return cmd + (" --minimized" if minimized else "")
+
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def startup_enabled():
+    """True if NeverIdle starts when you log in to Windows."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            winreg.QueryValueEx(k, APP_TITLE)
+        return True
+    except OSError:
+        return False
+
+
+def set_startup(on):
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, APP_TITLE, 0, winreg.REG_SZ, launch_command(minimized=True))
+        else:
+            try:
+                winreg.DeleteValue(k, APP_TITLE)
+            except FileNotFoundError:
+                pass
+
+
+def migrate_data():
+    """Versions before 1.0 kept their data in %LOCALAPPDATA%/RobloxAutoRejoiner and
+    config.json next to the script. Move both to %LOCALAPPDATA%/NeverIdle, once."""
+    import shutil
+    if OLD_DATA_DIR.exists() and not DATA_DIR.exists():
+        try:
+            os.replace(OLD_DATA_DIR, DATA_DIR)
+        except OSError:  # something in it is in use: copy what we can instead
+            shutil.copytree(OLD_DATA_DIR, DATA_DIR, dirs_exist_ok=True,
+                            ignore_dangling_symlinks=True, copy_function=shutil.copy2)
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    old_cfg = Path(__file__).resolve().parent / "config.json"
+    if not FROZEN and old_cfg.exists() and not CONFIG_PATH.exists():
+        shutil.move(str(old_cfg), str(CONFIG_PATH))
+
+
+def already_running():
+    """True if NeverIdle is already open; that window is brought to the front instead."""
+    global _app_mutex
+    k = ctypes.windll.kernel32
+    k.CreateMutexW.restype = ctypes.c_void_p
+    _app_mutex = k.CreateMutexW(None, False, "NeverIdle.SingleInstance")  # the installer checks it too
+    if k.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+        return False
+    hwnd = ctypes.windll.user32.FindWindowW(None, APP_TITLE)
+    if hwnd:
+        ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
+    return True
+
+
+def version_tuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
 
 
 def taskbar_identity(win):
@@ -346,9 +425,6 @@ def taskbar_identity(win):
         release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
         fmtid = guid("{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}")  # System.AppUserModel.*
 
-        pyw = Path(sys.executable).with_name("pythonw.exe")
-        if not pyw.exists():
-            pyw = Path(sys.executable)
         keep = []
 
         def put(pid, text):
@@ -357,10 +433,12 @@ def taskbar_identity(win):
             pv = PROPVARIANT(vt=31, val=ctypes.cast(buf, ctypes.c_void_p))  # VT_LPWSTR
             set_value(store, ctypes.byref(PROPERTYKEY(fmtid, pid)), ctypes.byref(pv))
 
-        put(2, f'"{pyw}" "{Path(__file__).resolve()}"')  # RelaunchCommand
+        put(2, launch_command())                           # RelaunchCommand
         put(4, APP_TITLE)                                  # RelaunchDisplayNameResource
-        if APP_ICON.exists():
-            put(3, f"{APP_ICON},0")                        # RelaunchIconResource
+        if FROZEN:
+            put(3, f"{sys.executable},0")                  # RelaunchIconResource
+        elif APP_ICON.exists():
+            put(3, f"{APP_ICON},0")
         put(5, APP_ID)                                     # ID (last: it applies the others)
         release(store)
     except Exception:
@@ -385,7 +463,7 @@ LOG_LEVELS = {"success": ("SUCCESS", GREEN), "info": ("INFO", BLUE), "warning": 
               "error": ("ERROR", RED), "retry": ("RETRY", ACCENT_HOVER),
               "plain": ("", FG)}  # plain: just the time and the message (the 10-minute heartbeat)
 HEARTBEAT_TEXT = "All good - rejoiner is running"
-ACTIVITY_DIR = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "RobloxAutoRejoiner" / "activity"
+ACTIVITY_DIR = DATA_DIR / "activity"
 
 
 def log_level(text):
@@ -750,6 +828,7 @@ def load_config():
         "hide_usernames": bool(cfg.get("hide_usernames", False)),
         "log_collapsed": bool(cfg.get("log_collapsed", False)),
         "bubbly": bool(cfg.get("bubbly", True)),
+        "onboarded": bool(cfg.get("onboarded", False)),  # the first-run setup wizard was done
         "game_names": dict(cfg.get("game_names", {})),  # place id -> game name (cache)
         # phone view: on by default, LAN only, locked behind a random key
         "web": {"enabled": False, "port": 8765, "control": True, **cfg.get("web", {}),
@@ -758,6 +837,7 @@ def load_config():
 
 
 def save_config(cfg):
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
     tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     os.replace(tmp, CONFIG_PATH)
@@ -1149,7 +1229,7 @@ def window_userid(pid):
 # ====================================================================== browser
 # Each account gets its own Chrome profile (outside OneDrive so it isn't synced), so
 # several accounts can be logged in side by side without touching your normal Chrome.
-BROWSER_DIR = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "RobloxAutoRejoiner" / "browser"
+BROWSER_DIR = DATA_DIR / "browser"
 
 
 def find_browser():
@@ -1691,9 +1771,9 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) tick
 
 # This copy of the app's code: the phone page reloads itself when it changes (app updated).
 try:
-    BUILD = hashlib.sha1(Path(__file__).read_bytes()).hexdigest()[:12]
+    BUILD = APP_VERSION if FROZEN else hashlib.sha1(Path(__file__).read_bytes()).hexdigest()[:12]
 except OSError:
-    BUILD = "dev"
+    BUILD = APP_VERSION
 BOOT = secrets.token_hex(4)  # changes every time the app starts
 
 
@@ -1824,7 +1904,7 @@ class WebView:
 
 
 # ==================================================================== statistics
-STATS_PATH = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "RobloxAutoRejoiner" / "stats.json"
+STATS_PATH = DATA_DIR / "stats.json"
 STATS_KEEP_DAYS = 30
 
 
@@ -2519,7 +2599,7 @@ def fullscreen_when_ready(uid, timeout=180):
 # when it starts. Launches happen one at a time, so each account's cap is written just
 # before its launch and the client picks it up.
 ROBLOX_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox"
-FPS_STATE = Path(os.environ.get("LOCALAPPDATA", str(HERE))) / "RobloxAutoRejoiner" / "fps_state.json"
+FPS_STATE = DATA_DIR / "fps_state.json"
 FPS_FLAG = "DFIntTaskSchedulerTargetFps"
 FPS_XML_RE = re.compile(r'(<int name="FramerateCap">)(-?\d+)(</int>)')
 _fps_lock = threading.Lock()
@@ -2787,6 +2867,171 @@ class AccountDialog(tk.Toplevel):
 
 
 # ========================================================================= app
+class OnboardingWizard(tk.Toplevel):
+    """First-run setup: welcome, add accounts, a few options, then how to use it.
+    Closing it at any step counts as done; it can be run again from Settings."""
+
+    W, H = 560, 360
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.title(f"Welcome to {APP_TITLE}")
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.transient(app)
+        dark_titlebar(self)
+        self.logo = None
+        if _PILImage and APP_LOGO.exists():
+            try:
+                from PIL import ImageTk
+                self.logo = ImageTk.PhotoImage(_PILImage.open(APP_LOGO).resize((px(84), px(84))))
+            except Exception:
+                self.logo = None
+        body = tk.Frame(self, bg=BG, padx=px(28), pady=px(22))
+        body.pack(fill="both", expand=True)
+        self.content = tk.Frame(body, bg=BG, width=px(self.W), height=px(self.H))
+        self.content.pack_propagate(False)
+        self.content.pack()
+        nav = tk.Frame(body, bg=BG)
+        nav.pack(fill="x", pady=(px(14), 0))
+        self.steps = tk.Label(nav, bg=BG, fg=FG_DIM, font=(FONT, 9))
+        self.steps.pack(side="left")
+        self.next_btn = ttk.Button(nav, text="Next  →", style="Accent.TButton", command=self.next)
+        self.next_btn.pack(side="right")
+        self.back_btn = ttk.Button(nav, text="←  Back", command=self.back)
+        self.back_btn.pack(side="right", padx=(0, px(8)))
+        self.pages = [self.page_welcome, self.page_accounts, self.page_options, self.page_done]
+        self.page = 0
+        self.protocol("WM_DELETE_WINDOW", self.finish)
+        self.bind("<Escape>", lambda e: self.finish())
+        self.show()
+        self.update_idletasks()
+        x = app.winfo_rootx() + (app.winfo_width() - self.winfo_reqwidth()) // 2
+        y = app.winfo_rooty() + (app.winfo_height() - self.winfo_reqheight()) // 3
+        self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        self.lift()
+        self.focus_force()
+
+    # ---- helpers
+    def label(self, text, size=10, color=FG, bold=False, pady=(0, 0), wrap=True):
+        lbl = tk.Label(self.content, text=text, bg=BG, fg=color, justify="left", anchor="w",
+                       font=(FONT, size, "bold") if bold else (FONT, size),
+                       wraplength=px(self.W) if wrap else 0)
+        lbl.pack(fill="x", pady=pady)
+        return lbl
+
+    def check(self, text, hint, is_on, flip):
+        row = tk.Label(self.content, text="  " + text, font=(FONT, 10), bg=BG, fg=FG, compound="left",
+                       cursor="hand2", anchor="w", image=self.app.box_on if is_on() else self.app.box_off)
+        row.pack(fill="x", pady=(px(12), 0))
+        self.label(hint, 9, FG_DIM).configure(padx=px(30))
+
+        def clicked(_e=None):
+            flip()
+            row.configure(image=self.app.box_on if is_on() else self.app.box_off)
+        row.bind("<Button-1>", clicked)
+
+    def show(self):
+        for w in self.content.winfo_children():
+            w.destroy()
+        self.pages[self.page]()
+        last = self.page == len(self.pages) - 1
+        self.steps.configure(text=f"Step {self.page + 1} of {len(self.pages)}")
+        if self.page:
+            self.back_btn.pack(side="right", padx=(0, px(8)))
+        else:
+            self.back_btn.pack_forget()
+        if last:
+            self.next_btn.configure(text="Finish  ✓")
+        elif self.page == 1 and not self.app.snapshot_accounts():
+            self.next_btn.configure(text="Skip For Now  →")
+        else:
+            self.next_btn.configure(text="Next  →" if self.page else "Get Started  →")
+
+    def next(self):
+        if self.page == len(self.pages) - 1:
+            self.finish()
+            return
+        self.page += 1
+        self.show()
+
+    def back(self):
+        self.page = max(0, self.page - 1)
+        self.show()
+
+    def finish(self):
+        with self.app.lock:
+            self.app.cfg["onboarded"] = True
+        self.app.persist()
+        self.destroy()
+
+    # ---- pages
+    def page_welcome(self):
+        if self.logo:
+            tk.Label(self.content, image=self.logo, bg=BG).pack(anchor="w", pady=(0, px(10)))
+        self.label(f"Welcome to {APP_TITLE}", 18, bold=True)
+        self.label("Keeps all your Roblox accounts in game, around the clock.", 11, FG_DIM, pady=(px(2), px(14)))
+        for line in ("●  Runs many Roblox accounts at once, one window each",
+                     "●  Rejoins by itself after disconnects, crashes, error codes and freezes",
+                     "●  Watch and control it from your phone, from anywhere"):
+            self.label(line, 10, pady=(0, px(4)))
+        self.label("Not affiliated with Roblox. Running several accounts may break Roblox's Terms of Use - "
+                   "use it at your own risk.", 8, FG_DIM, pady=(px(18), 0))
+
+    def page_accounts(self):
+        self.label("Add Your Accounts", 16, bold=True)
+        self.label("Log in with a browser (easiest), or paste a .ROBLOSECURITY cookie. You'll pick each "
+                   "account's game as you add it. You can add more later with ＋ Add.",
+                   10, FG_DIM, pady=(px(4), px(14)))
+        btns = tk.Frame(self.content, bg=BG)
+        btns.pack(fill="x")
+        ttk.Button(btns, text="🌐  Log In With Browser", style="Accent.TButton",
+                   command=self.app.add_via_browser).pack(side="left")
+        ttk.Button(btns, text="🍪  Add With Cookie", command=self.add_cookie).pack(side="left", padx=(px(8), 0))
+        self.label("ADDED SO FAR", 9, ACCENT_HOVER, bold=True, pady=(px(18), px(4)))
+        self.added = self.label("", 10)
+        self.refresh_added()
+
+    def add_cookie(self):
+        self.app.add()
+        self.lift()
+
+    def refresh_added(self):
+        if not self.winfo_exists() or self.page != 1 or not self.added.winfo_exists():
+            return
+        names = [self.app.shown_name(a["name"]) for a in self.app.snapshot_accounts()]
+        self.added.configure(text="\n".join("✓  " + n for n in names[-8:]) + (
+            f"\n…and {len(names) - 8} more" if len(names) > 8 else "") if names else "None yet.",
+            fg=FG if names else FG_DIM)
+        if names and self.next_btn.cget("text").startswith("Skip"):
+            self.next_btn.configure(text="Next  →")
+        self.after(700, self.refresh_added)
+
+    def page_options(self):
+        self.label("A Few Options", 16, bold=True)
+        self.label("You can change these any time in ⚙ Settings.", 10, FG_DIM, pady=(px(4), px(4)))
+        self.check("🖥  Start With Windows", "Opens NeverIdle (minimized) when you log in to Windows.",
+                   startup_enabled, lambda: self.app.set_startup(not startup_enabled()))
+        self.check("▶  Start Rejoining When NeverIdle Opens",
+                   "Presses Start for you, so it keeps going on its own after a restart.",
+                   lambda: self.app.cfg["settings"].get("auto_start", False), self.app.flip_auto_start)
+        self.check("📱  Phone View", "See and control NeverIdle from your phone. The link is in ⚙ Settings.",
+                   lambda: bool(self.app.cfg["web"].get("enabled")),
+                   lambda: self.app.set_phone_view(not self.app.cfg["web"].get("enabled")))
+
+    def page_done(self):
+        self.label("You're All Set 🎉", 18, bold=True)
+        self.label("Here's the short version:", 10, FG_DIM, pady=(px(4), px(14)))
+        for line in ("▶  Start keeps every enabled account in game, rejoining whenever one drops.",
+                     "☠  Kill closes the accounts you select (Select All, then Kill, closes every window).",
+                     "📊  The chart button shows uptime, rejoins and recovery times.",
+                     "⚙  Settings has the phone link, timings, startup options and this wizard."):
+            self.label(line, 10, pady=(0, px(8)))
+        if not self.app.snapshot_accounts():
+            self.label("No accounts yet - add them any time with ＋ Add.", 10, YELLOW, pady=(px(8), 0))
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -2856,6 +3101,17 @@ class App(tk.Tk):
         else:
             self.write_log("Ready. Add your accounts, then press Start.")
 
+        self.wizard = None
+        if not self.cfg.get("onboarded"):
+            if self.cfg["accounts"]:  # set up before the wizard existed: nothing to walk through
+                self.cfg["onboarded"] = True
+                self.persist()
+            else:
+                self.after(300, self.open_wizard)
+        if self.cfg["settings"].get("auto_start") and any(a["enabled"] for a in self.cfg["accounts"]):
+            self.after(2500, self.auto_start)
+        self.after(4000, self.check_for_update)
+
     # ---------------------------------------------------------------- layout
     def build_ui(self):
 
@@ -2921,6 +3177,7 @@ class App(tk.Tk):
         chart = {"image": self.stats_img} if self.stats_img else {"text": "📊"}
         ttk.Button(foot, style="Icon.TButton", command=self.open_stats, cursor="hand2",
                    **chart).pack(side="right", padx=(0, px(6)))
+        self.foot = foot  # the "update available" button goes here when there is one
         self.pulse_on = False
 
         # activity log card
@@ -3099,6 +3356,8 @@ class App(tk.Tk):
                         self.in_game_since.pop(acc_id, None)  # that stretch is over
                     elif kind == "fail":
                         self.stat_store.failed(acc_id)
+                elif ev[0] == "update":
+                    self.show_update(ev[1], ev[2])
                 elif ev[0] == "web_cmd":
                     self.web_command(ev[1], ev[2])
                 elif ev[0] == "window":
@@ -3994,7 +4253,33 @@ class App(tk.Tk):
 
         ctl.bind("<Button-1>", flip_control)
 
-        ttk.Button(body, text="Done", command=close).grid(row=12, column=0, columnspan=2,
+        def check_row(r, text, hint, is_on, flip):
+            lbl = tk.Label(body, text=text, font=(FONT, 9), bg=BG, fg=FG, compound="left", cursor="hand2",
+                           image=self.box_on if is_on() else self.box_off)
+            lbl.grid(row=r, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
+            ttk.Label(body, text=hint, foreground=FG_DIM, font=(FONT, 8)).grid(
+                row=r + 1, column=0, columnspan=2, sticky="w")
+
+            def clicked(_e=None):
+                flip()
+                lbl.configure(image=self.box_on if is_on() else self.box_off)
+            lbl.bind("<Button-1>", clicked)
+
+        check_row(12, "  🖥 Start With Windows", "Opens NeverIdle (minimized) when you log in to Windows.",
+                  startup_enabled, lambda: self.set_startup(not startup_enabled()))
+        check_row(14, "  ▶ Start Rejoining When NeverIdle Opens",
+                  "Presses Start for you, so it keeps going on its own after a restart.",
+                  lambda: self.cfg["settings"].get("auto_start", False), self.flip_auto_start)
+
+        ttk.Label(body, text="🧭  Setup Wizard").grid(row=16, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Button(body, text="Run Again", command=lambda: (close(), self.open_wizard())).grid(
+            row=16, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
+        ttk.Label(body, text="Walks you through adding accounts and these options.",
+                  foreground=FG_DIM, font=(FONT, 8)).grid(row=17, column=0, columnspan=2, sticky="w")
+
+        ttk.Label(body, text=f"{APP_TITLE} v{APP_VERSION}", foreground=FG_DIM, font=(FONT, 8)).grid(
+            row=18, column=0, sticky="sw", pady=(px(16), 0))
+        ttk.Button(body, text="Done", command=close).grid(row=18, column=0, columnspan=2,
                                                           sticky="e", pady=(px(16), 0))
         win.protocol("WM_DELETE_WINDOW", close)
         win.bind("<Escape>", lambda e: close())
@@ -4207,6 +4492,66 @@ class App(tk.Tk):
         self.oneshot = threading.Thread(target=worker, daemon=True)
         self.oneshot.start()
 
+    # ------------------------------------------------------- product features
+    def open_wizard(self):
+        if self.wizard and self.wizard.winfo_exists():
+            self.wizard.lift()
+            return
+        self.wizard = OnboardingWizard(self)
+
+    def set_startup(self, on):
+        try:
+            set_startup(on)
+            self.write_log("NeverIdle will start with Windows." if on else "NeverIdle won't start with Windows.")
+        except OSError as e:
+            messagebox.showerror(APP_TITLE, f"Couldn't change the startup setting:\n{e}", parent=self)
+
+    def flip_auto_start(self):
+        with self.lock:
+            on = self.cfg["settings"]["auto_start"] = not self.cfg["settings"].get("auto_start", False)
+        self.persist()
+        self.write_log("Auto-rejoin will start by itself when NeverIdle opens." if on
+                       else "Auto-rejoin won't start by itself anymore.")
+
+    def set_phone_view(self, on):
+        with self.lock:
+            self.cfg["web"]["enabled"] = on
+        self.persist()
+        if on and not self.web:
+            self.start_web()
+        elif not on and self.web:
+            self.web.stop()
+            self.web = None
+            self.write_log("Phone view is off.")
+
+    def auto_start(self):
+        if not self.engine:
+            self.write_log("Starting auto-rejoin (Start Rejoining When NeverIdle Opens is on).")
+            self.start()
+
+    def check_for_update(self):
+        """Look for a newer release on GitHub (once per launch, in the background)."""
+        def worker():
+            try:
+                r = requests.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest",
+                                 headers={"Accept": "application/vnd.github+json"}, timeout=8)
+                if r.ok:
+                    d = r.json()
+                    tag = (d.get("tag_name") or "").lstrip("vV")
+                    if tag and version_tuple(tag) > version_tuple(APP_VERSION):
+                        self.post("update", tag, d.get("html_url") or
+                                  f"https://github.com/{GITHUB_REPO}/releases/latest")
+            except Exception:
+                pass  # offline or rate-limited: try again next launch
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_update(self, tag, url):
+        import webbrowser
+        self.write_log(f"NeverIdle {tag} is out (you have {APP_VERSION}). Click Update in the bottom "
+                       "right to download it.", level="info")
+        ttk.Button(self.foot, text=f"↑  Update to v{tag}", style="Accent.TButton", cursor="hand2",
+                   command=lambda: webbrowser.open(url)).pack(side="right", padx=(0, px(8)))
+
     # ---------------------------------------------------------- phone control
     def web_command(self, cmd, acc_id):
         """A button pressed on the phone page. Same result as the desktop button, minus
@@ -4413,6 +4758,14 @@ if __name__ == "__main__":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     except (AttributeError, OSError):
         pass
+    if already_running():
+        sys.exit(0)
+    try:
+        migrate_data()
+    except Exception:
+        pass  # worst case it starts fresh; the old files are still where they were
     app = App()
+    if "--minimized" in sys.argv:  # started with Windows
+        app.iconify()
     app.mainloop()
     shutdown(app.lock)  # the window is gone however it was closed: end every thread with it
