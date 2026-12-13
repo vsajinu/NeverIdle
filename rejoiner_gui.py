@@ -94,8 +94,26 @@ DEFAULT_PATTERNS = [
     r"Failed to connect to the Game",        # 279
     r"Connection attempt failed",
     r"ConnectionLost|Connection lost",
-    r"ID ?= ?(17|26[4-9]|27[0-9]|28[0-9]|5[0-9]{2}|7[0-9]{2})\b",
+    r"(?<!peer )ID ?= ?(17|26[4-9]|27[0-9]|28[0-9]|5[0-9]{2}|7[0-9]{2})\b",
 ]
+# Old built-in patterns that turned out wrong: dropped from config.json on load.
+RETIRED_PATTERNS = {
+    r"ID ?= ?(17|26[4-9]|27[0-9]|28[0-9]|5[0-9]{2}|7[0-9]{2})\b",  # matched "Assigned peer id = 17"
+}
+
+
+def log_marks(text, patterns):
+    """Positions of the last join, disconnect and Roblox-home-screen lines in a piece of
+    log (-1 if none), plus the disconnect line itself. In game = join after the others."""
+    join = max((m.start() for m in IN_GAME_RE.finditer(text)), default=-1)
+    home = max((m.start() for m in STAGE_RE.finditer(text) if m.group(1) in APP_HOME_STAGES),
+               default=-1)
+    dc, dc_text = -1, ""
+    for p in patterns:
+        for m in p.finditer(text):
+            if m.start() > dc:
+                dc, dc_text = m.start(), m.group(0).strip()
+    return join, dc, home, dc_text
 HUNG_CHECKS_BEFORE_REJOIN = 2  # frozen this many checks in a row -> rejoin
 
 # ======================================================================== theme
@@ -360,21 +378,38 @@ def make_card(parent):
     if not BUBBLY:
         f = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
         return f, f
-    outer = tk.Frame(parent, bg=BG)
-    bg = tk.Label(outer, bg=BG, bd=0, highlightthickness=0)
-    bg.place(x=0, y=0, relwidth=1, relheight=1)
-    inner = tk.Frame(outer, bg=CARD)
+    # Plain frame + 4 pre-drawn corner pieces + thin border strips, all pinned with
+    # place(): resizing only moves them, nothing is ever redrawn (that was the lag).
+    r, line = px(18), px(1)
+    corners = _card_corners(parent.winfo_toplevel(), r, line)
+    outer = tk.Frame(parent, bg=CARD, bd=0, highlightthickness=0)
+    for kw in ({"x": 0, "y": 0, "relwidth": 1, "height": line},
+               {"x": 0, "rely": 1, "y": -line, "relwidth": 1, "height": line},
+               {"x": 0, "y": 0, "width": line, "relheight": 1},
+               {"relx": 1, "x": -line, "y": 0, "width": line, "relheight": 1}):
+        tk.Frame(outer, bg=BORDER, bd=0, highlightthickness=0).place(**kw)
+    for img, (relx, rely, anchor) in zip(corners, ((0, 0, "nw"), (1, 0, "ne"),
+                                                    (0, 1, "sw"), (1, 1, "se"))):
+        tk.Label(outer, image=img, bg=BG, bd=0, highlightthickness=0).place(
+            relx=relx, rely=rely, anchor=anchor)
+    inner = tk.Frame(outer, bg=CARD)  # made last, so it sits above the corner pieces
     pad = px(7)  # keeps the square inner frame clear of the rounded corners
     inner.pack(fill="both", expand=True, padx=pad, pady=pad)
-
-    def redraw(e):
-        if e.width < 4 or e.height < 4:
-            return
-        bg.image = rounded_image(e.width, e.height, px(18), CARD, BORDER, px(1))
-        bg.configure(image=bg.image)
-
-    outer.bind("<Configure>", redraw)
     return outer, inner
+
+
+def _card_corners(root, r, line):
+    """The 4 rounded corner pieces (nw, ne, sw, se) of a card, drawn once and cached."""
+    cache = root.__dict__.setdefault("_card_corner_cache", {})
+    if (r, line) not in cache:
+        full = _PILImage.new("RGBA", (2 * r * 4, 2 * r * 4), (0, 0, 0, 0))
+        _PILDraw.Draw(full).rounded_rectangle(
+            (0, 0, 2 * r * 4 - 1, 2 * r * 4 - 1), radius=r * 4, fill=CARD,
+            outline=BORDER, width=line * 4)
+        full = full.resize((2 * r, 2 * r), _PILImage.LANCZOS)
+        cache[(r, line)] = [_PILTk.PhotoImage(full.crop(box)) for box in
+                            ((0, 0, r, r), (r, 0, 2 * r, r), (0, r, r, 2 * r), (r, r, 2 * r, 2 * r))]
+    return cache[(r, line)]
 
 
 # ======================================================================= config
@@ -403,7 +438,8 @@ def load_config():
         "settings": {**DEFAULT_SETTINGS, **cfg.get("settings", {})},
         # always keep the built-in patterns; anything extra in config.json is added on top
         "disconnect_patterns": DEFAULT_PATTERNS + [
-            p for p in cfg.get("disconnect_patterns", []) if p not in DEFAULT_PATTERNS],
+            p for p in cfg.get("disconnect_patterns", [])
+            if p not in DEFAULT_PATTERNS and p not in RETIRED_PATTERNS],
         "accounts": accounts,
         "hide_usernames": bool(cfg.get("hide_usernames", False)),
         "bubbly": bool(cfg.get("bubbly", True)),
@@ -415,7 +451,9 @@ def load_config():
 
 
 def save_config(cfg):
-    CONFIG_PATH.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+    os.replace(tmp, CONFIG_PATH)
 
 
 # ================================================================= roblox web
@@ -996,6 +1034,25 @@ def lan_ip():
         s.close()
 
 
+def tailscale_ip():
+    """This PC's Tailscale address (100.64.0.0/10), or None if Tailscale isn't connected.
+    Lets the phone view work away from home: the phone just needs Tailscale too."""
+    found = None
+    try:
+        for name, addrs in psutil.net_if_addrs().items():
+            for a in addrs:
+                if a.family != socket.AF_INET:
+                    continue
+                parts = a.address.split(".")
+                if parts[0] == "100" and 64 <= int(parts[1]) <= 127:
+                    if "tailscale" in name.lower():
+                        return a.address
+                    found = found or a.address
+    except (OSError, ValueError, IndexError):
+        pass
+    return found
+
+
 WEB_PAGE = """<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8">
@@ -1075,7 +1132,7 @@ async function tick() {
     since = d.last;
     $('upd').textContent = '· updated ' + new Date().toLocaleTimeString();
   } catch (e) {
-    if (++failed >= 2) showMsg("Can't reach the PC. Is the app open and your phone on the same Wi-Fi?");
+    if (++failed >= 2) showMsg("Can't reach the PC. Is the app open, and is your phone on the same Wi-Fi or on Tailscale?");
   }
 }
 function showMsg(t) { $('msg').textContent = t; $('msg').style.display = 'block'; }
@@ -1087,7 +1144,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) tick
 
 
 class WebView:
-    """Tiny read-only web page so you can watch the log from your phone (same Wi-Fi).
+    """Tiny read-only web page so you can watch the log from your phone (same Wi-Fi, or anywhere with Tailscale).
     Never sends cookies or game links - only names, statuses and the activity log."""
 
     def __init__(self, app, port, key):
@@ -1103,8 +1160,12 @@ class WebView:
                               "tag": tag})
             self.next_id += 1
 
-    def url(self):
-        return f"http://{lan_ip()}:{self.port}/?key={self.key}"
+    def url(self, host=None):
+        return f"http://{host or lan_ip()}:{self.port}/?key={self.key}"
+
+    def tailscale_url(self):
+        ip = tailscale_ip()
+        return self.url(ip) if ip else None
 
     def state(self, since):
         with self.lock:
@@ -1309,20 +1370,22 @@ class Engine(threading.Thread):
             self.log(f"{len(unknown)} window(s) never showed which account they are - leaving them alone.")
 
         # which account is each window logged in as?
-        windows = {}  # user id -> (pid, log path, log text)
+        windows = {}  # user id -> (pid, log path, log text, log size in bytes)
         for pid in pids:
             path = find_log_for_pid(pid)
             if not path:
                 continue
             try:
-                text = path.read_text(encoding="utf-8", errors="ignore")
+                raw = path.read_bytes()
             except OSError:
                 continue
+            text = raw.decode("utf-8", "ignore")
             uid = last_userid(text)
             if uid:
                 if uid in windows:  # two windows on one account: keep one, close the other
                     kill(windows[uid][0])
-                windows[uid] = (pid, path, text)
+                windows[uid] = (pid, path, text, len(raw))
+        patterns = self.app.patterns()
 
         for acc in self.app.snapshot_accounts():
             if not acc["enabled"] or self.stop_evt.is_set():
@@ -1331,14 +1394,16 @@ class Engine(threading.Thread):
             uid = self.account_uid(acc, st)
             if not uid or uid not in windows:
                 continue
-            pid, path, text = windows.pop(uid)
-            stages = STAGE_RE.findall(text)
-            in_game = stages[-1] == "UGCGame" if stages else bool(IN_GAME_RE.search(text))
-            if in_game:
-                st.update(pid=pid, log_path=path, log_pos=len(text.encode("utf-8", "ignore")),
+            pid, path, text, size = windows.pop(uid)
+            join, dc, home, _ = log_marks(text, patterns)
+            if join >= 0 and join > max(dc, home):
+                st.update(pid=pid, log_path=path, log_pos=size,
                           in_game=True, hung=0, launched_at=time.time(), next_try=0)
                 self.status(acc["id"], "Running (was already in game)", pid=pid)
                 self.log(f"Already in game (PID {pid}) - leaving it alone.", acc["name"])
+            elif dc > max(join, home):
+                kill(pid)
+                self.log(f"Disconnected before Start (PID {pid}) - closing it to rejoin.", acc["name"])
             else:
                 kill(pid)
                 self.log(f"Open but not in a game (PID {pid}) - closing it to rejoin.", acc["name"])
@@ -1394,13 +1459,12 @@ class Engine(threading.Thread):
             self.restart(acc, st, "Never got into the game")
             return
 
-        for pat in self.app.patterns():
-            m = pat.search(text)
-            if m:
-                kill(st["pid"])
-                self.wait(2)
-                self.launch(acc, st, f"Disconnected ({m.group(0).strip()})")
-                return
+        join, dc, _, dc_text = log_marks(text, self.app.patterns())
+        if dc > join:
+            kill(st["pid"])
+            self.wait(2)
+            self.launch(acc, st, f"Disconnected ({dc_text})")
+            return
 
         if window_hung(st["pid"]):
             st["hung"] += 1
@@ -1424,13 +1488,13 @@ class Engine(threading.Thread):
         if not st["log_path"]:
             return ""
         try:
-            with open(st["log_path"], "r", encoding="utf-8", errors="ignore") as f:
+            with open(st["log_path"], "rb") as f:
                 f.seek(st["log_pos"])
-                text = f.read()
-                st["log_pos"] = f.tell()
-                return text
+                raw = f.read()
         except OSError:
             return ""
+        st["log_pos"] += len(raw)
+        return raw.decode("utf-8", "ignore")
 
     def retry_later(self, acc, st, why):
         st["fails"] += 1
@@ -1475,7 +1539,7 @@ class Engine(threading.Thread):
                      "were open), so this launch will probably fail. Close EVERY Roblox window "
                      "once to reset it.", acc["name"])
         before = roblox_pids()
-        apply_fps_cap(acc.get("fps_cap"))
+        apply_fps_cap(acc.get("fps_cap"), [a.get("fps_cap") for a in self.app.snapshot_accounts()])
         os.startfile(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")))
         if acc.get("fullscreen") and st["uid"]:
             fullscreen_when_ready(st["uid"])
@@ -1748,9 +1812,17 @@ def _set_fps_flag(cap):
             pass
 
 
-def _set_fps_setting(cap):
+FPS_DEFAULT = -1  # Roblox's own default for "Maximum Frame Rate"
+
+
+def _set_fps_setting(cap, all_caps=()):
     """Roblox's in-game "Maximum Frame Rate". Remembers the user's own value and puts it
-    back for accounts with no cap (unless they changed it in game since)."""
+    back for accounts with no cap.
+
+    Running Roblox windows save this shared setting too, so a capped window can write its
+    cap back after we restored the user's value. A value that equals any account's cap is
+    therefore never taken as the user's own; if their own value isn't known, accounts with
+    no cap get Roblox's default."""
     f = ROBLOX_DIR / "GlobalBasicSettings_13.xml"
     try:
         text = f.read_text(encoding="utf-8")
@@ -1761,14 +1833,13 @@ def _set_fps_setting(cap):
     if not m:
         return
     cur = int(m.group(2))
-    if cap:
-        if state.get("written") != cur:  # not ours: it's the user's own setting
-            state["original"] = cur
-        new, state["written"] = cap, cap
-    else:
-        if "original" not in state or state.get("written") != cur:
-            return
-        new, state = state["original"], {}
+    caps = {c for c in map(clean_fps, all_caps) if c} | ({cap} if cap else set())
+    if cur != state.get("written") and cur not in caps:
+        state["original"] = cur  # not ours and not any account's cap: the user's own value
+    new = cap if cap else state.get("original", FPS_DEFAULT)
+    if not cap and new in caps:  # remembered wrongly by an older version
+        new = state["original"] = FPS_DEFAULT
+    state["written"] = new
     if new != cur:
         try:
             f.write_text(FPS_XML_RE.sub(lambda x: f"{x.group(1)}{new}{x.group(3)}", text, 1),
@@ -1782,14 +1853,15 @@ def _set_fps_setting(cap):
         pass
 
 
-def apply_fps_cap(cap):
-    """Set (or clear) the FPS cap the next Roblox client will start with."""
+def apply_fps_cap(cap, all_caps=()):
+    """Set (or clear) the FPS cap the next Roblox client will start with.
+    all_caps: every account's cap, so none of them is mistaken for the user's own setting."""
     with _fps_lock:
         _set_fps_flag(clean_fps(cap))
-        _set_fps_setting(clean_fps(cap))
+        _set_fps_setting(clean_fps(cap), all_caps)
 
 
-def quick_launch(acc):
+def quick_launch(acc, all_caps=()):
     """Launch this account into its game, nothing else (used by Launch Selected when
     auto-rejoin is off). First closes any Roblox window already logged into it: two
     windows on one account keep kicking each other."""
@@ -1802,7 +1874,7 @@ def quick_launch(acc):
     if old:
         time.sleep(2)
     ticket = get_auth_ticket(acc["cookie"])
-    apply_fps_cap(acc.get("fps_cap"))
+    apply_fps_cap(acc.get("fps_cap"), all_caps)
     os.startfile(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")))
     if acc.get("fullscreen"):
         fullscreen_when_ready(uid)
@@ -2016,8 +2088,23 @@ class App(tk.Tk):
         """Gradient banner with the app name and live stat pills."""
         self.header = tk.Canvas(self, height=px(44), highlightthickness=0, bd=0, bg=BG)
         self.header.pack(fill="x")
-        self.header.bind("<Configure>", lambda e: self.draw_header())
-        self.stats = {"total": 0, "running": 0, "issues": 0}
+        self.header.bind("<Configure>", self.header_resized)
+        self.stats = {"total": 0, "running": 0}
+        self._header_job = None
+        self._header_w = 0
+
+    def header_resized(self, e):
+        """Redraw the banner once the drag pauses, not on every resize step."""
+        if e.width == self._header_w:
+            return
+        self._header_w = e.width
+        if self._header_job:
+            self.after_cancel(self._header_job)
+        self._header_job = self.after(40, self._redraw_header)
+
+    def _redraw_header(self):
+        self._header_job = None
+        self.draw_header()
 
     def draw_header(self):
         c = self.header
@@ -2036,8 +2123,7 @@ class App(tk.Tk):
                       text="keeps every alt in game, 24/7", fill="#d6ccff", font=(FONT, 9))
         # stat pills, right to left
         x = w - px(14)
-        for label, value, color in [("Issues", self.stats["issues"], PINK),
-                                    ("Online", self.stats["running"], GREEN),
+        for label, value, color in [("Online", self.stats["running"], GREEN),
                                     ("Accounts", self.stats["total"], CYAN)]:
             text = f"{value}  {label}"
             tid = c.create_text(0, 0, text=text, font=(FONT, 9, "bold"), fill=FG, anchor="e")
@@ -2059,10 +2145,8 @@ class App(tk.Tk):
 
     def update_stats(self):
         accs = self.snapshot_accounts()
-        texts = [self.status_text.get(a["id"], "") for a in accs if a["enabled"]]
         new = {"total": len(accs),
-               "running": sum(1 for a in accs if self.presence.get(a["id"]) == "game"),
-               "issues": sum(1 for t in texts if status_tag(t) == "bad")}
+               "running": sum(1 for a in accs if self.presence.get(a["id"]) == "game")}
         if new != self.stats:
             self.stats = new
             self.draw_header()
@@ -2659,7 +2743,7 @@ class App(tk.Tk):
         ttk.Label(body, text="📱  Phone view").grid(row=6, column=0, sticky="w", pady=(px(14), 0))
         ttk.Button(body, text="Show link", command=self.show_phone_link).grid(
             row=6, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
-        ttk.Label(body, text="Watch the log from your phone (same Wi-Fi).",
+        ttk.Label(body, text="Watch the log from your phone (same Wi-Fi, or anywhere with Tailscale).",
                   foreground=FG_DIM, font=(FONT, 8)).grid(row=7, column=0, columnspan=2, sticky="w")
 
         ttk.Button(body, text="Done", command=close).grid(row=8, column=0, columnspan=2,
@@ -2783,18 +2867,23 @@ class App(tk.Tk):
             return
         with self.lock:
             accs = [dict(self.find(i)) for i in sel]
+            all_caps = [a.get("fps_cap") for a in self.cfg["accounts"]]
         gap = self.get_settings()["seconds_between_launches"]
         self.write_log(f"Launching {len(accs)} selected account(s).")
 
+        stop = self.oneshot_stop = threading.Event()
+
         def worker():
             for n, acc in enumerate(accs):
+                if stop.is_set():
+                    return
                 try:
-                    quick_launch(acc)
+                    quick_launch(acc, all_caps)
                     self.post("log", "Launched.", acc["name"])
                 except Exception as e:
                     self.post("log", f"Couldn't launch: {e}", acc["name"])
-                if n < len(accs) - 1:
-                    time.sleep(max(gap, 5))  # give each client time to start
+                if n < len(accs) - 1 and stop.wait(max(gap, 5)):  # give each client time to start
+                    return
 
         self.oneshot = threading.Thread(target=worker, daemon=True)
         self.oneshot.start()
@@ -2812,7 +2901,7 @@ class App(tk.Tk):
             self.web = None
             self.write_log(f"Couldn't start the phone view on port {w.get('port')}: {e}")
             return
-        self.write_log("Phone view is on - the link is in ⚙ Settings (same Wi-Fi only).")
+        self.write_log("Phone view is on - the link is in ⚙ Settings.")
 
     def show_phone_link(self):
         if not self.web:
@@ -2821,7 +2910,7 @@ class App(tk.Tk):
                                                "says why.", parent=self)
                 return
             if not messagebox.askyesno(APP_TITLE, "Turn on the phone view?\n\nIt lets a phone on the "
-                                                  "same Wi-Fi see account names, statuses and the log "
+                                                  "same Wi-Fi (or on Tailscale) see account names, statuses and the log "
                                                   "(never cookies), using a private link.", parent=self):
                 return
             with self.lock:
@@ -2829,26 +2918,54 @@ class App(tk.Tk):
             self.start_web()
             if not self.web:
                 return
-        url = self.web.url()
+        url, ts_url = self.web.url(), self.web.tailscale_url()
         self.clipboard_clear()
-        self.clipboard_append(url)
-        messagebox.showinfo(APP_TITLE, "Open this on your phone (it must be on the same Wi-Fi as this PC):"
-                                       f"\n\n{url}\n\nCopied to the clipboard. Anyone with this link on your "
-                                       "network can see account names and the log (never cookies). "
-                                       "If it won't load, allow Python through Windows Firewall on "
-                                       "private networks.", parent=self)
+        self.clipboard_append(ts_url or url)
+        if ts_url:
+            msg = ("Open this on your phone. Tailscale must be on there too, then it works "
+                   f"anywhere (cellular or any Wi-Fi):\n\n{ts_url}\n\n"
+                   f"Same Wi-Fi as this PC only:\n\n{url}\n\n"
+                   "The Tailscale link is copied to the clipboard. ")
+        else:
+            msg = ("Open this on your phone (it must be on the same Wi-Fi as this PC):"
+                   f"\n\n{url}\n\nCopied to the clipboard. To use it away from home, install "
+                   "Tailscale on this PC and your phone, then open this again. ")
+        messagebox.showinfo(APP_TITLE, msg + "Anyone with the link who can reach this PC can see "
+                                             "account names and the log (never cookies). If it won't "
+                                             "load, allow Python through Windows Firewall (for "
+                                             "Tailscale, on public networks too).", parent=self)
 
     def on_close(self):
+        """Quit completely: stop auto-rejoin, any 'Launch Selected' batch, the status
+        watcher and the phone view, then end the process. Roblox windows stay open."""
         if self.engine:
             if not messagebox.askyesno(APP_TITLE, "Stop watching and quit?\nRoblox windows stay open, "
                                                   "but crashed ones won't rejoin.", parent=self):
                 return
+        if self.engine:
             self.engine.stop_evt.set()
+        if getattr(self, "oneshot_stop", None):
+            self.oneshot_stop.set()
         self.watcher.stop_evt.set()
         self.watcher.wake.set()
-        if self.web:
-            self.web.stop()
-        self.destroy()
+        try:
+            if self.web:
+                self.web.stop()
+        except Exception:
+            pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        shutdown(self.lock)
+
+
+def shutdown(lock=None):
+    """End the process right now, so no background thread can launch or rejoin anything
+    after the window is gone. Waits (up to 5s) for a config save in progress to finish."""
+    if lock is not None:
+        lock.acquire(timeout=5)  # never released: we're exiting
+    os._exit(0)
 
 
 if __name__ == "__main__":
@@ -2861,4 +2978,6 @@ if __name__ == "__main__":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RobloxAutoRejoiner")
     except (AttributeError, OSError):
         pass
-    App().mainloop()
+    app = App()
+    app.mainloop()
+    shutdown(app.lock)  # the window is gone however it was closed: end every thread with it

@@ -20,7 +20,7 @@ A small Windows app that runs several Roblox accounts at once and keeps them in 
 - **Launch Selected** launches only the selected accounts, without turning on auto-rejoin. **Select All** selects every account.
 - **Online dots** show which accounts are in game (green) or online (blue), even when auto-rejoin is off.
 - **Game names** are looked up and shown next to each account, with **Public** or **Private server**.
-- **Stats at the top** show how many accounts there are, how many are online and how many have issues. The bottom line says **Idle** or **LIVE**.
+- **Stats at the top** show how many accounts there are and how many are online. The bottom line says **Idle** or **LIVE**.
 - **Add accounts by cookie or by logging in.** **Add ▾ → Log in with browser** opens a Chrome window: log in normally and the account is added.
 - **Browser** opens Chrome already logged in as the selected account. Each account has its own Chrome profile.
 - **Per-account game:** a public game (place ID or link) or a private server link. Each account can also launch maximized.
@@ -28,7 +28,7 @@ A small Windows app that runs several Roblox accounts at once and keeps them in 
 - **Kill all** closes every Roblox window. **Hide Usernames** is there for screen sharing.
 - **Cleans up Roblox's tray icons.** It closes Roblox's leftover background tray processes, but never the one Roblox still needs.
 - **⚙ Settings** (gear, bottom right) holds the check interval, the gap between launches, the rounded "bubbly" look and the phone view.
-- **Optional phone view** shows statuses and the log on your phone (same Wi-Fi). It's off by default; turn it on in **⚙ Settings**.
+- **Optional phone view** shows statuses and the log on your phone: on the same Wi-Fi, or from anywhere with [Tailscale](https://tailscale.com/) installed on both the PC and the phone. It's off by default; turn it on in **⚙ Settings**.
 
 ## Install
 

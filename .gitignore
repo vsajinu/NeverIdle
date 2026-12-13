@@ -2,6 +2,7 @@
 # a .ROBLOSECURITY cookie is as good as the account's password.
 config.json
 config*.json
+config*.json.tmp
 
 # local backups / Python cache
 *.before-*.py
