@@ -19,6 +19,7 @@ Settings and accounts are saved to config.json next to this file.
 
 import collections
 import ctypes
+import hashlib
 import hmac
 import json
 import os
@@ -400,11 +401,6 @@ def log_level(text):
                             "ready", "launched", "added", "logged in", "internet is back", "is on")):
         return "success"
     return "info"
-
-
-def log_tag(level):
-    """Phone view color group for a level."""
-    return {"success": "good", "warning": "warn", "retry": "warn", "error": "bad"}.get(level, "")
 
 
 _SANITIZE = [
@@ -1348,110 +1344,266 @@ WEB_PAGE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a1222">
-<title>Rejoiner</title>
+<title>Auto Rejoiner</title>
 <link rel="icon" type="image/png" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon.png">
 <style>
   /* same colors as the desktop app */
-  :root { --bg:#0a1222; --card:#121c31; --border:#2a3a5c; --fg:#ffffff; --dim:#9aa6bf;
-          --good:#34d399; --warn:#fbbf24; --bad:#ec4899; --cyan:#22d3ee; --accent:#a78bfa; }
-  * { box-sizing:border-box; }
+  :root { --bg:#0a1222; --card:#0f1930; --field:#121c31; --row:#16213b; --border:#2a3a5c; --fg:#ffffff;
+          --dim:#9aa6bf; --faint:#5b6785; --good:#34d399; --warn:#fbbf24; --bad:#ec4899; --red:#f87171;
+          --cyan:#22d3ee; --blue:#60a5fa; --accent:#a78bfa; --violet:#8b5cf6; --select:#3b2a6e; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { height:100%; }
-  body { margin:0; background:var(--bg); color:var(--fg);
-         font:13px/1.35 -apple-system, "Segoe UI", Roboto, sans-serif;
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif;
          height:100vh; height:100dvh; overflow:hidden; display:flex; flex-direction:column;
-         padding:env(safe-area-inset-top) 10px calc(8px + env(safe-area-inset-bottom)); }
-  header { display:flex; align-items:center; gap:8px; padding:8px 2px 4px; flex:none; }
-  header h1 { font-size:15px; margin:0; flex:1; }
-  .pill { font-size:12px; padding:3px 10px; border-radius:99px; background:var(--card);
-          border:1px solid var(--border); color:var(--dim); }
+         padding:calc(6px + env(safe-area-inset-top)) 10px calc(8px + env(safe-area-inset-bottom)); }
+  header { display:flex; align-items:center; gap:10px; padding:4px 2px 8px; flex:none; }
+  header img { width:30px; height:30px; border-radius:8px; }
+  header h1 { font-size:17px; margin:0; flex:1; }
+  .pill { font-size:12px; font-weight:700; padding:4px 11px; border-radius:99px; background:var(--field);
+          border:1px solid var(--border); color:var(--dim); white-space:nowrap; }
   .pill.live { color:var(--good); border-color:#1f5f3a; }
-  .pill.off { color:var(--bad); }
-  h2 { font-size:10px; letter-spacing:.08em; color:var(--accent); margin:8px 2px 4px; flex:none; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:10px;
-          overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
-  #accs { flex:0 1 auto; max-height:38%; }
-  .acc { display:flex; gap:10px; align-items:baseline; padding:6px 10px; border-top:1px solid var(--border); }
+  .tabs { display:flex; gap:6px; flex:none; margin-bottom:8px; }
+  .tabs button { flex:1; font-family:inherit; font-size:13px; font-weight:600; color:var(--dim); background:var(--field);
+                 border:1px solid var(--border); border-radius:99px; padding:7px 0; }
+  .tabs button.on { color:#fff; background:var(--violet); border-color:var(--accent); }
+  .view { display:none; flex:1 1 0; min-height:0; flex-direction:column; gap:8px; }
+  .view.on { display:flex; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:10px 12px;
+          display:flex; flex-direction:column; min-height:0; }
+  .title { display:flex; align-items:center; gap:8px; font-size:11px; font-weight:700; letter-spacing:.06em;
+           color:var(--accent); margin-bottom:6px; flex:none; }
+  .title .sub { color:var(--faint); font-weight:400; letter-spacing:0; }
+  .scroll { overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; min-height:0; }
+  #accCard { flex:0 1 auto; max-height:46%; }
+  .acc { padding:8px 4px; border-top:1px solid var(--row); }
   .acc:first-child { border-top:0; }
-  .acc .n { font-weight:600; min-width:0; flex:0 0 38%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .acc .s { flex:1; font-size:12px; }
-  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; vertical-align:1px; }
+  .acc .top { display:flex; align-items:center; gap:8px; }
+  .acc .n { font-weight:600; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .acc .n.off { color:var(--faint); }
+  .acc .rt { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
+  .acc .meta { color:var(--dim); font-size:12px; margin:2px 0 0 18px; }
+  .acc .st { font-size:12.5px; margin:1px 0 0 18px; }
+  .dot { width:10px; height:10px; border-radius:50%; flex:none; background:#33405e; }
   .dot.game { background:#22c55e; } .dot.online { background:#3b82f6; }
   .good { color:var(--good); } .warn { color:var(--warn); } .bad { color:var(--bad); } .idle { color:var(--dim); }
-  #log { flex:1 1 0; min-height:0; font:11px/1.45 ui-monospace, Menlo, Consolas, monospace; padding:6px 10px; }
-  #log div { padding:1px 0; word-break:break-word; }
-  #log .t { color:var(--dim); } #log .nm { color:var(--cyan); font-weight:700; }
-  .empty { color:var(--dim); padding:8px; }
-  #msg { color:var(--bad); padding:6px 4px; display:none; flex:none; }
+  #logCard { flex:1 1 0; }
+  .tools { display:flex; gap:6px; flex:none; margin-bottom:6px; }
+  .tools input, .tools select { min-width:0; font-family:inherit; font-size:13px; color:var(--fg); background:var(--field);
+          border:1px solid var(--border); border-radius:10px; padding:6px 9px; outline:none; }
+  .tools input { flex:1; } .tools input:focus { border-color:var(--violet); }
+  .tools select { max-width:36%; }
+  .chip { font-family:inherit; font-size:12px; font-weight:600; color:var(--dim); background:var(--field); border:1px solid var(--border);
+          border-radius:99px; padding:6px 10px; white-space:nowrap; }
+  .chip.on { color:#fff; background:#3a1626; border-color:var(--bad); }
+  #log { flex:1; font:11.5px/1.55 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
+  #log .l { padding:2px 0 2px 2px; word-break:break-word; border-radius:6px; }
+  #log .l:active { background:var(--select); }
+  #log .t { color:#6b7a9e; } #log .nm { color:var(--cyan); font-weight:700; }
+  #log .day { color:var(--faint); text-align:center; margin:6px 0 2px; font-size:11px; }
+  .lv-success { color:var(--good); } .lv-info { color:var(--blue); } .lv-warning { color:var(--warn); }
+  .lv-error { color:var(--red); } .lv-retry { color:var(--accent); } .m-error { color:#fca5a5; }
+  mark { background:#4c3a8a; color:inherit; border-radius:3px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; flex:none; }
+  .stat { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:10px 12px; }
+  .stat .v { font-size:21px; font-weight:800; }
+  .stat .k { font-size:12px; margin-top:1px; } .stat .s { font-size:11px; color:var(--dim); }
+  .c-accent { color:var(--accent); } .c-cyan { color:var(--cyan); } .c-good { color:var(--good); }
+  .c-bad { color:var(--bad); } .c-warn { color:var(--warn); }
+  .srow { padding:8px 2px; border-top:1px solid var(--row); font-size:12.5px; }
+  .srow:first-child { border-top:0; } .srow b { display:block; margin-bottom:3px; }
+  .srow span { display:inline-block; margin-right:12px; color:var(--dim); } .srow span i { font-style:normal; color:var(--fg); }
+  #bar { color:var(--dim); font-size:12px; flex:none; padding:6px 2px 0; display:flex; gap:6px; align-items:center; }
+  #bar .d { color:var(--dim); } #bar.live .d { color:var(--good); } #bar.live { color:var(--fg); }
+  .empty { color:var(--dim); padding:10px 4px; }
+  #msg { color:#fff; background:#3a1626; border:1px solid var(--bad); border-radius:12px; padding:8px 10px;
+         margin-bottom:8px; display:none; flex:none; font-size:13px; }
+  #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+           background:var(--violet); color:#fff; font-weight:700; padding:7px 14px; border-radius:99px;
+           opacity:0; transition:opacity .2s; pointer-events:none; }
 </style></head>
 <body>
-<header><h1>Roblox Auto Rejoiner</h1><span id="state" class="pill">…</span></header>
+<header><img src="/icon.png" alt=""><h1>Auto Rejoiner</h1><span id="state" class="pill">…</span></header>
 <div id="msg"></div>
-<h2>ACCOUNTS <span id="cnt" style="color:var(--dim);font-weight:400"></span></h2><div class="card" id="accs"><div class="empty">Loading…</div></div>
-<h2>ACTIVITY <span id="upd" style="color:var(--dim);font-weight:400"></span></h2>
-<div class="card" id="log"><div class="empty">No activity yet.</div></div>
+<div class="tabs"><button class="on" data-v="home">Home</button><button data-v="stats">Stats</button></div>
+
+<div class="view on" id="v-home">
+  <div class="card" id="accCard">
+    <div class="title">✦ ACCOUNTS <span class="sub" id="cnt"></span></div>
+    <div class="scroll" id="accs"><div class="empty">Loading…</div></div>
+  </div>
+  <div class="card" id="logCard">
+    <div class="title">✦ ACTIVITY <span class="sub" id="logcnt"></span></div>
+    <div class="tools">
+      <input id="q" type="search" placeholder="Search events…" autocomplete="off">
+      <select id="who"><option value="*">All accounts</option></select>
+      <button class="chip" id="err">Errors only</button>
+    </div>
+    <div class="scroll" id="log"><div class="empty">No activity yet.</div></div>
+  </div>
+</div>
+
+<div class="view" id="v-stats">
+  <div class="scroll" style="display:flex;flex-direction:column;gap:8px">
+    <div class="title" style="margin:2px 2px 0">✦ STATISTICS <span class="sub">today · longest and last disconnect: all time</span></div>
+    <div class="grid" id="stats"></div>
+    <div class="card"><div class="title">✦ PER ACCOUNT</div><div id="srows"></div></div>
+  </div>
+</div>
+<div id="bar"><span class="d">●</span><span id="bartext">Connecting…</span></div>
+<div id="toast">Copied</div>
+
 <script>
+const BUILD = '__BUILD__';
 const q = new URLSearchParams(location.search);
-if (q.get('key')) { localStorage.rejoinKey = q.get('key'); history.replaceState(null, '', location.pathname); }
+if (q.get('key')) { localStorage.rejoinKey = q.get('key'); history.replaceState(null, '', location.pathname + location.hash); }
 const key = localStorage.rejoinKey || '';
-let since = 0, failed = 0;
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let since = 0, boot = '', failed = 0, logs = [], query = '', who = '*', errOnly = false;
+
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v));
+});
+$('q').oninput = () => { query = $('q').value.trim().toLowerCase(); renderLog(true); };
+$('who').onchange = () => { who = $('who').value; renderLog(true); };
+$('err').onclick = () => { errOnly = !errOnly; $('err').classList.toggle('on', errOnly); renderLog(true); };
+
+function matches(l) {
+  if (errOnly && l.lv !== 'error') return false;
+  if (who !== '*' && l.name !== who) return false;
+  if (query && !(l.m + ' ' + l.name + ' ' + l.label).toLowerCase().includes(query)) return false;
+  return true;
+}
+function hl(text) {
+  const t = esc(text);
+  if (!query) return t;
+  const lo = t.toLowerCase(), qq = esc(query).toLowerCase();
+  let out = '', i = 0, j;
+  while ((j = lo.indexOf(qq, i)) !== -1) { out += t.slice(i, j) + '<mark>' + t.slice(j, j + qq.length) + '</mark>'; i = j + qq.length; }
+  return out + t.slice(i);
+}
+function line(l) {
+  return `<div class="l" data-id="${l.id}"><span class="t">${l.time}</span> <span class="lv-${l.lv}">● ${l.label.padEnd(8, ' ')}</span>` +
+         (l.name ? `<span class="nm">${hl(l.name)}</span>  ` : '') + `<span class="${l.lv === 'error' ? 'm-error' : ''}">${hl(l.m)}</span></div>`;
+}
+let lastDay = null;
+function renderLog(full) {
+  const box = $('log');
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
+  const shown = logs.filter(matches);
+  if (full) {
+    lastDay = null;
+    box.innerHTML = shown.length ? '' : '<div class="empty">' + (logs.length ? 'Nothing matches.' : 'No activity yet.') + '</div>';
+    box.insertAdjacentHTML('beforeend', shown.map(withDay).join(''));
+    box.scrollTop = box.scrollHeight;
+  }
+  const filtered = errOnly || who !== '*' || query;
+  $('logcnt').textContent = filtered ? `${shown.length} of ${logs.length} events` : `${logs.length} events`;
+  return atBottom;
+}
+function withDay(l) {
+  let h = '';
+  if (l.day !== lastDay) { h = `<div class="day">──  ${esc(l.day)}  ──</div>`; lastDay = l.day; }
+  return h + line(l);
+}
+function addLogs(newLogs) {
+  if (!newLogs.length) return;
+  const box = $('log'), atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
+  logs = logs.concat(newLogs).slice(-1000);
+  const add = newLogs.filter(matches);
+  if (add.length) {
+    if (box.querySelector('.empty')) { box.innerHTML = ''; lastDay = null; }
+    box.insertAdjacentHTML('beforeend', add.map(withDay).join(''));
+    if (atBottom) box.scrollTop = box.scrollHeight;
+  }
+  renderLog(false);
+}
+$('log').onclick = e => {           // tap a line to copy its message
+  const el = e.target.closest('.l'); if (!el) return;
+  const l = logs.find(x => String(x.id) === el.dataset.id); if (!l) return;
+  copy((l.name ? l.name + ': ' : '') + l.m);
+};
+function copy(text) {
+  const done = () => { $('toast').style.opacity = 1; setTimeout(() => $('toast').style.opacity = 0, 1200); };
+  if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(done); return; }
+  const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = 0;
+  document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) {} ta.remove();
+}
+
+function renderAccounts(d) {
+  const inGame = d.accounts.filter(a => a.presence === 'game').length;
+  $('cnt').textContent = `${inGame}/${d.accounts.length} in game`;
+  $('accs').innerHTML = d.accounts.length ? d.accounts.map(a => `
+    <div class="acc"><div class="top"><span class="dot ${a.presence}"></span>
+      <span class="n ${a.enabled ? '' : 'off'}">${esc(a.name)}</span><span class="rt">${esc(a.runtime)}</span></div>
+      <div class="meta">${esc(a.game)}${a.server ? ' · ' + esc(a.server) : ''}${a.pid ? ' · PID ' + a.pid : ''}</div>
+      <div class="st ${a.tag}">${esc(a.icon)}  ${esc(a.status)}</div></div>`).join('')
+    : '<div class="empty">No accounts.</div>';
+  const names = d.accounts.map(a => a.name), sel = $('who');
+  const want = ['*', ...names, ''];
+  if ([...sel.options].map(o => o.value).join('|') !== want.join('|')) {
+    sel.innerHTML = '<option value="*">All accounts</option>' + names.map(n => `<option>${esc(n)}</option>`).join('') +
+                    '<option value="">App messages</option>';
+    sel.value = want.includes(who) ? who : '*'; who = sel.value;
+  }
+}
+function renderStats(d) {
+  $('stats').innerHTML = d.stats.map(s => `<div class="stat"><div class="v c-${s.color}">${esc(s.value)}</div>
+    <div class="k">${esc(s.label)}</div><div class="s">${esc(s.sub)}</div></div>`).join('');
+  $('srows').innerHTML = d.stats_rows.map(r => `<div class="srow"><b class="${r.in_game ? 'good' : 'idle'}">${esc(r.name)}</b>
+    <span>Session <i>${esc(r.session)}</i></span><span>Today <i>${esc(r.play)}</i></span>
+    <span>Rejoins <i>${r.ok}</i></span><span>Failed <i>${r.fail}</i></span><span>Uptime <i>${esc(r.uptime)}</i></span>
+    <span>Last drop <i>${esc(r.last)}</i></span><span>Longest <i>${esc(r.longest)}</i></span><span>Avg recovery <i>${esc(r.rec)}</i></span></div>`).join('');
+}
 
 async function tick() {
   try {
-    const r = await fetch('/api/state?since=' + since, {headers: {'X-Key': key}, cache: 'no-store'});
+    const r = await fetch(`/api/state?since=${since}&boot=${boot}`, {headers: {'X-Key': key}, cache: 'no-store'});
     if (r.status === 403) { showMsg('Wrong or missing key. Open the full link from the app (⚙ Settings → Phone view).'); return; }
+    if (!r.ok) throw new Error('bad response');
     const d = await r.json();
+    if (d.build !== BUILD) { location.reload(); return; }   // the app was updated: load the new page
     failed = 0; $('msg').style.display = 'none';
-    $('state').textContent = d.running ? '● LIVE' : '○ stopped';
-    $('state').className = 'pill ' + (d.running ? 'live' : 'off');
-    $('cnt').textContent = '· ' + d.accounts.filter(a => a.presence === 'game').length + '/' + d.accounts.length + ' in game';
-    $('accs').innerHTML = d.accounts.length ? d.accounts.map(a =>
-      `<div class="acc"><span class="n"><span class="dot ${a.presence}"></span>${esc(a.name)}</span><span class="s ${a.tag}">${esc(a.status)}${a.pid ? ' · PID ' + a.pid : ''}</span></div>`
-    ).join('') : '<div class="empty">No accounts.</div>';
-    if (d.reset) { $('log').innerHTML = ''; }
-    if (d.logs.length) {
-      const box = $('log'), atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
-      if (box.querySelector('.empty')) box.innerHTML = '';
-      for (const l of d.logs) {
-        const el = document.createElement('div');
-        el.innerHTML = `<span class="t">${l.t}</span>  ${l.name ? `<span class="nm">${esc(l.name)}</span>  ` : ''}<span class="${l.tag}">${esc(l.text)}</span>`;
-        box.appendChild(el);
-      }
-      while (box.children.length > 500) box.firstChild.remove();
-      if (atBottom || since === 0) box.scrollTop = box.scrollHeight;
-    }
-    since = d.last;
-    $('upd').textContent = '· updated ' + new Date().toLocaleTimeString();
+    $('state').textContent = d.running ? '● LIVE' : '○ Idle';
+    $('state').className = 'pill' + (d.running ? ' live' : '');
+    $('bartext').textContent = d.bar; $('bar').className = d.running ? 'live' : '';
+    renderAccounts(d);
+    renderStats(d);
+    if (d.reset) { logs = []; renderLog(true); }
+    addLogs(d.logs);
+    since = d.last; boot = d.boot;
   } catch (e) {
     if (++failed >= 2) showMsg("Can't reach the PC. Is the app open, and is your phone on the same Wi-Fi or on Tailscale?");
   }
 }
 function showMsg(t) { $('msg').textContent = t; $('msg').style.display = 'block'; }
-tick(); setInterval(tick, 3000);
+if (location.hash === '#stats') document.querySelector('[data-v=stats]').click();
+tick(); setInterval(tick, 2000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 </script>
 </body></html>
 """
 
 
+# This copy of the app's code: the phone page reloads itself when it changes (app updated).
+try:
+    BUILD = hashlib.sha1(Path(__file__).read_bytes()).hexdigest()[:12]
+except OSError:
+    BUILD = "dev"
+BOOT = secrets.token_hex(4)  # changes every time the app starts
+
+
 class WebView:
-    """Tiny read-only web page so you can watch the log from your phone (same Wi-Fi, or anywhere with Tailscale).
-    Never sends cookies or game links - only names, statuses and the activity log."""
+    """Phone view: a live, read-only mirror of the app. It reads the very same data the
+    app's own screens use (account rows, statistics, activity log), so whatever the app
+    shows, the page shows too - and the page reloads itself when the app is updated.
+    Never sends cookies or private server links."""
 
     def __init__(self, app, port, key):
         self.app, self.port, self.key = app, port, key
-        self.logs = collections.deque(maxlen=500)
-        self.next_id = 1
-        self.lock = threading.Lock()
         self.server = None
-
-    def add_log(self, t, name, text, tag):
-        with self.lock:
-            self.logs.append({"id": self.next_id, "t": t, "name": name or "", "text": text,
-                              "tag": tag})
-            self.next_id += 1
 
     def url(self, host=None):
         return f"http://{host or lan_ip()}:{self.port}/?key={self.key}"
@@ -1460,21 +1612,31 @@ class WebView:
         ip = tailscale_ip()
         return self.url(ip) if ip else None
 
-    def state(self, since):
-        with self.lock:
-            last = self.next_id - 1
-            reset = since > last  # the app was restarted since the page last asked
-            logs = [l for l in self.logs if reset or l["id"] > since]
+    def state(self, since, boot):
         app = self.app
-        status_text, pids = dict(app.status_text), dict(app.pids)
         accounts = []
         for a in app.snapshot_accounts():
-            status = status_text.get(a["id"], "Idle" if a["enabled"] else "Disabled")
-            accounts.append({"name": a["name"], "status": status, "tag": status_tag(status),
-                             "pid": pids.get(a["id"]) or None,
-                             "presence": app.presence.get(a["id"], "offline")})
-        return {"running": app.engine is not None, "accounts": accounts, "logs": logs,
-                "last": last, "reset": reset}
+            status = app.row_status(a)
+            accounts.append({
+                "name": app.shown_name(a["name"]), "enabled": a["enabled"],
+                "game": str(app.game_label(a)), "server": app.server_label(a),
+                "status": status, "icon": app.STATUS_ICON[status_tag(status)], "tag": status_tag(status),
+                "runtime": app.runtime_text(a["id"]), "pid": app.pids.get(a["id"]) or None,
+                "presence": app.presence.get(a["id"], "offline")})
+        summary, per_account = app.stats_summary()
+        entries = list(app.activity.entries)
+        fresh = boot != BOOT  # first load, or the app restarted: send the recent history
+        new = entries[-300:] if fresh else [e for e in entries if e["id"] > since]
+        logs = [{"id": e["id"], "t": e["t"], "day": time.strftime("%A %d %B", time.localtime(e["t"])),
+                 "time": time.strftime("%H:%M:%S", time.localtime(e["t"])), "lv": e["lv"],
+                 "label": LOG_LEVELS.get(e["lv"], LOG_LEVELS["info"])[0],
+                 "name": app.shown_name(e["n"]) or "", "m": e["m"]} for e in new]
+        return {"build": BUILD, "boot": BOOT, "reset": fresh, "running": app.engine is not None,
+                "bar": app.bar.cget("text"), "accounts": accounts,
+                "stats": [{"key": k, "label": label, "color": c, "value": summary[k][0], "sub": summary[k][1]}
+                          for k, label, c in app.STATS_LABELS],
+                "stats_rows": per_account, "logs": logs,
+                "last": entries[-1]["id"] if entries else 0}
 
     def start(self):
         view = self
@@ -1495,7 +1657,7 @@ class WebView:
             def do_GET(self):
                 u = urlparse(self.path)
                 if u.path == "/":
-                    self.send(200, WEB_PAGE, "text/html; charset=utf-8")
+                    self.send(200, WEB_PAGE.replace("__BUILD__", BUILD), "text/html; charset=utf-8")
                 elif u.path == "/icon.png" and APP_LOGO.exists():  # the app logo, nothing private
                     self.send(200, APP_LOGO.read_bytes(), "image/png")
                 elif u.path == "/api/state":
@@ -1507,7 +1669,12 @@ class WebView:
                         since = int(qs.get("since", ["0"])[0])
                     except ValueError:
                         since = 0
-                    self.send(200, json.dumps(view.state(since)), "application/json")
+                    try:
+                        body = json.dumps(view.state(since, qs.get("boot", [""])[0]))
+                    except Exception as e:  # never kill the page over one bad read
+                        self.send(500, json.dumps({"error": str(e)}), "application/json")
+                        return
+                    self.send(200, body, "application/json")
                 else:
                     self.send(404, "not found", "text/plain")
 
@@ -1547,6 +1714,10 @@ def fmt_ago(ts):
     if secs < 60:
         return "just now"
     return fmt_dur(secs) + " ago"
+
+
+def fmt_pct(up, expected):
+    return f"{100 * up / expected:.1f}%" if expected >= 30 else "—"
 
 
 class StatsStore:
@@ -2993,8 +3164,6 @@ class App(tk.Tk):
     def write_log(self, text, name=None, level=None):
         level = level if level in LOG_LEVELS else log_level(text)
         e = self.activity.add(level, name, text)
-        if self.web:
-            self.web.add_log(time.strftime('%H:%M:%S'), self.shown_name(name), text, log_tag(level))
         if self.activity.trimmed():
             self.render_log()
             return
@@ -3126,7 +3295,7 @@ class App(tk.Tk):
     def server_label(a):
         if not a.get("place_id"):
             return ""
-        return "Private server" if a.get("link_code") else "Public"
+        return "Private" if a.get("link_code") else "Public"
 
     def fetch_game_names(self):
         """Look up names for games not seen before, in the background (once each)."""
@@ -3294,6 +3463,47 @@ class App(tk.Tk):
                          self.stat_store.data["last_dc"].get(i)))
         return rows
 
+    STATS_COLUMNS = ("name", "session", "play", "ok", "fail", "uptime", "last", "longest", "rec")
+
+    def stats_summary(self):
+        """The statistics as display text: (summary {key: (value, subtitle)}, per-account rows).
+        Used by the Statistics window AND the phone view, so both always show the same."""
+        rows = self.stats_rows()
+        tot = {k: sum(r[1][k] for r in rows) for k in ("play", "expected", "up", "ok", "fail", "rec")}
+        v = {}
+        v["session"] = ((fmt_dur(time.time() - self.session_started), "since you pressed Start")
+                        if self.session_started else ("Idle", "press Start to begin"))
+        in_now = sum(1 for r in rows if r[2] is not None)
+        v["play"] = (fmt_dur(tot["play"]), f"all accounts  ·  {in_now} in game now")
+        v["ok"] = (str(tot["ok"]), "back in game after a disconnect")
+        v["fail"] = (str(tot["fail"]), "attempts that didn't get back in")
+        v["uptime"] = (fmt_pct(tot["up"], tot["expected"]), "in game while auto-rejoin was on")
+        last = max((r for r in rows if r[4]), key=lambda r: r[4], default=None)
+        v["last"] = ((fmt_ago(last[4]), self.shown_name(last[0]["name"])) if last
+                     else ("never", "no disconnects yet"))
+        best = max(rows, key=lambda r: max(r[3], r[2] or 0), default=None)
+        best_s = max(best[3], best[2] or 0) if best else 0
+        v["longest"] = ((fmt_dur(best_s), self.shown_name(best[0]["name"])) if best_s
+                        else ("—", "no sessions yet"))
+        v["rec"] = ((fmt_dur(tot["rec"] / tot["ok"], seconds=True), "disconnect → back in game")
+                    if tot["ok"] else ("—", "no rejoins yet"))
+        per = []
+        for a, day, session, longest, last_dc in rows:
+            per.append({
+                "name": self.shown_name(a["name"]), "in_game": session is not None,
+                "session": fmt_dur(session) if session is not None else "—",
+                "play": fmt_dur(day["play"]) if day["play"] >= 1 else "—",
+                "ok": day["ok"], "fail": day["fail"], "uptime": fmt_pct(day["up"], day["expected"]),
+                "last": fmt_ago(last_dc),
+                "longest": fmt_dur(max(longest, session or 0)) if (longest or session) else "—",
+                "rec": fmt_dur(day["rec"] / day["ok"], seconds=True) if day["ok"] else "—"})
+        return v, per
+
+    STATS_LABELS = [("session", "Current session uptime", "accent"), ("play", "Total playtime today", "cyan"),
+                    ("ok", "Successful rejoins", "good"), ("fail", "Failed rejoins", "bad"),
+                    ("uptime", "Connection uptime", "good"), ("last", "Last disconnect", "warn"),
+                    ("longest", "Longest uninterrupted session", "cyan"), ("rec", "Average recovery time", "accent")]
+
     def open_stats(self):
         """Statistics window behind the chart button (bottom right, next to the gear)."""
         if self.stats_win and self.stats_win.winfo_exists():
@@ -3317,14 +3527,8 @@ class App(tk.Tk):
         grid = tk.Frame(body, bg=BG)
         grid.pack(fill="x", pady=(px(10), px(4)))
         cards = {}
-        spec = [("session", "Current session uptime", ACCENT_HOVER),
-                ("play", "Total playtime today", CYAN),
-                ("ok", "Successful rejoins", GREEN),
-                ("fail", "Failed rejoins", PINK),
-                ("uptime", "Connection uptime", GREEN),
-                ("last", "Last disconnect", YELLOW),
-                ("longest", "Longest uninterrupted session", CYAN),
-                ("rec", "Average recovery time", ACCENT_HOVER)]
+        colors = {"accent": ACCENT_HOVER, "cyan": CYAN, "good": GREEN, "bad": PINK, "warn": YELLOW}
+        spec = [(k, label, colors[c]) for k, label, c in self.STATS_LABELS]
         for n, (key, label, color) in enumerate(spec):
             outer, inner = make_card(grid)
             outer.grid(row=n // 4, column=n % 4, sticky="nsew", padx=px(4), pady=px(4))
@@ -3376,44 +3580,17 @@ class App(tk.Tk):
         ttk.Button(foot, text="Reset", command=reset, style="Danger.TButton").pack(
             side="right", padx=(0, px(8)))
 
-        def pct(up, expected):
-            return f"{100 * up / expected:.1f}%" if expected >= 30 else "—"
-
         def refresh(once=False):
             if not win.winfo_exists():
                 return
-            rows = self.stats_rows()
-            tot = {k: sum(r[1][k] for r in rows) for k in ("play", "expected", "up", "ok", "fail", "rec")}
-            v = {}
-            v["session"] = ((fmt_dur(time.time() - self.session_started), "since you pressed Start")
-                            if self.session_started else ("Idle", "press Start to begin"))
-            in_now = sum(1 for r in rows if r[2] is not None)
-            v["play"] = (fmt_dur(tot["play"]), f"all accounts  ·  {in_now} in game now")
-            v["ok"] = (str(tot["ok"]), "back in game after a disconnect")
-            v["fail"] = (str(tot["fail"]), "attempts that didn't get back in")
-            v["uptime"] = (pct(tot["up"], tot["expected"]), "in game while auto-rejoin was on")
-            last = max((r for r in rows if r[4]), key=lambda r: r[4], default=None)
-            v["last"] = ((fmt_ago(last[4]), self.shown_name(last[0]["name"])) if last
-                         else ("never", "no disconnects yet"))
-            best = max(rows, key=lambda r: max(r[3], r[2] or 0), default=None)
-            best_s = max(best[3], best[2] or 0) if best else 0
-            v["longest"] = ((fmt_dur(best_s), self.shown_name(best[0]["name"])) if best_s
-                            else ("—", "no sessions yet"))
-            v["rec"] = ((fmt_dur(tot["rec"] / tot["ok"], seconds=True), "disconnect → back in game")
-                        if tot["ok"] else ("—", "no rejoins yet"))
-            for key, (text, sub) in v.items():
+            summary, per_account = self.stats_summary()
+            for key, (text, sub) in summary.items():
                 cards[key][0].configure(text=text)
                 cards[key][1].configure(text=sub)
             tree.delete(*tree.get_children())
-            for n, (a, day, session, longest, last_dc) in enumerate(rows):
-                tags = ["good" if session is not None else "idle"] + (["alt"] if n % 2 else [])
-                tree.insert("", "end", tags=tags, values=(
-                    self.shown_name(a["name"]),
-                    fmt_dur(session) if session is not None else "—",
-                    fmt_dur(day["play"]) if day["play"] >= 1 else "—",
-                    day["ok"], day["fail"], pct(day["up"], day["expected"]),
-                    fmt_ago(last_dc), fmt_dur(max(longest, session or 0)) if (longest or session) else "—",
-                    fmt_dur(day["rec"] / day["ok"], seconds=True) if day["ok"] else "—"))
+            for n, row in enumerate(per_account):
+                tags = ["good" if row["in_game"] else "idle"] + (["alt"] if n % 2 else [])
+                tree.insert("", "end", tags=tags, values=tuple(row[c] for c in self.STATS_COLUMNS))
             if not once:
                 win.after(2000, refresh)
 
