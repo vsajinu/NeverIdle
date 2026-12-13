@@ -193,6 +193,192 @@ def dark_titlebar(win):
         pass
 
 
+class DarkMessages:
+    """Drop-in for tkinter.messagebox in the app's own colors (the standard one is a
+    white Windows dialog). Same calls: showinfo / showwarning / showerror / askyesno."""
+
+    ICONS = {"info": ("ℹ", "CYAN"), "warning": ("⚠", "YELLOW"), "error": ("✖", "RED"),
+             "question": ("?", "ACCENT")}
+
+    def _show(self, title, message, kind, buttons, parent=None, **_):
+        parent = parent or tk._default_root
+        win = tk.Toplevel(parent)
+        win.withdraw()
+        win.title(title or APP_TITLE)
+        win.resizable(False, False)
+        win.configure(bg=BG)
+        if parent is not None and parent.winfo_viewable():
+            win.transient(parent)
+        result = {"value": buttons[-1][1]}  # closing the window = last button (No / OK)
+        body = ttk.Frame(win, padding=(px(18), px(16), px(18), px(14)))
+        body.pack(fill="both", expand=True)
+        glyph, color = self.ICONS[kind]
+        tk.Label(body, text=glyph, bg=BG, fg=globals()[color], font=(FONT, 20, "bold")).grid(
+            row=0, column=0, sticky="n", padx=(0, px(14)))
+        ttk.Label(body, text=message, wraplength=px(420), justify="left").grid(
+            row=0, column=1, sticky="w")
+        row = ttk.Frame(body)
+        row.grid(row=1, column=0, columnspan=2, sticky="e", pady=(px(16), 0))
+
+        def pick(value):
+            result["value"] = value
+            win.destroy()
+
+        first = None
+        for label, value in buttons:
+            b = ttk.Button(row, text=label, command=lambda v=value: pick(v),
+                           style="Accent.TButton" if first is None else "TButton")
+            b.pack(side="left", padx=(px(8), 0))
+            first = first or b
+        win.bind("<Return>", lambda e: pick(buttons[0][1]))
+        win.bind("<Escape>", lambda e: pick(buttons[-1][1]))
+        win.protocol("WM_DELETE_WINDOW", lambda: pick(buttons[-1][1]))
+        win.update_idletasks()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        if parent is not None and parent.winfo_viewable():
+            x = parent.winfo_rootx() + (parent.winfo_width() - w) // 2
+            y = parent.winfo_rooty() + (parent.winfo_height() - h) // 3
+        else:
+            x, y = (win.winfo_screenwidth() - w) // 2, (win.winfo_screenheight() - h) // 3
+        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        win.deiconify()
+        dark_titlebar(win)
+        win.lift()
+        first.focus_set()
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
+        win.wait_window()
+        return result["value"]
+
+    def showinfo(self, title=None, message="", **kw):
+        return self._show(title, message, "info", [("OK", "ok")], **kw)
+
+    def showwarning(self, title=None, message="", **kw):
+        return self._show(title, message, "warning", [("OK", "ok")], **kw)
+
+    def showerror(self, title=None, message="", **kw):
+        return self._show(title, message, "error", [("OK", "ok")], **kw)
+
+    def askyesno(self, title=None, message="", **kw):
+        return self._show(title, message, "question", [("Yes", True), ("No", False)], **kw)
+
+    def askokcancel(self, title=None, message="", **kw):
+        return self._show(title, message, "question", [("OK", True), ("Cancel", False)], **kw)
+
+
+messagebox = DarkMessages()  # every pop-up in the app uses the dark theme
+
+
+class DarkMenu:
+    """Small dropdown in the app's colors (Windows draws tk.Menu in its own light
+    style). Same calls as tk.Menu for what the app uses: add_command, tk_popup."""
+
+    def __init__(self, master, **_):
+        self.master, self.items, self.win = master, [], None
+
+    def add_command(self, label, command):
+        self.items.append((label, command))
+
+    def close(self, _e=None):
+        if self.win is not None and self.win.winfo_exists():
+            self.win.destroy()
+        self.win = None
+
+    def tk_popup(self, x, y):
+        self.close()
+        win = self.win = tk.Toplevel(self.master)
+        win.overrideredirect(True)
+        win.configure(bg=BORDER)
+        win.attributes("-topmost", True)
+        inner = tk.Frame(win, bg=CARD)
+        inner.pack(padx=1, pady=1)
+        for label, command in self.items:
+            item = tk.Label(inner, text=label, bg=CARD, fg=FG, font=(FONT, 9), anchor="w",
+                            padx=px(14), pady=px(7), cursor="hand2")
+            item.pack(fill="x")
+            item.bind("<Enter>", lambda e, w=item: w.configure(bg=SELECT))
+            item.bind("<Leave>", lambda e, w=item: w.configure(bg=CARD))
+            item.bind("<ButtonRelease-1>", lambda e, c=command: (self.close(), c()))
+        win.geometry(f"+{x}+{y}")
+        win.bind("<Escape>", self.close)
+        def focus_left(_e):  # clicked anywhere else (this app or another one): close
+            def check():
+                if win.winfo_exists() and win.focus_get() is not win:
+                    self.close()
+            win.after(50, check)
+
+        win.bind("<FocusOut>", focus_left)
+        win.focus_force()
+
+
+APP_ID = "RobloxAutoRejoiner"  # Windows taskbar identity (groups and pins the app)
+APP_ICON = HERE / "feather.ico"
+
+
+def taskbar_identity(win):
+    """Make a taskbar pin open THIS app with its own icon. Without this Windows only sees
+    pythonw.exe: the pin would start Python with nothing to run and show Python's icon.
+    Sets the window's System.AppUserModel relaunch properties (command, name, icon)."""
+    if os.name != "nt":
+        return
+    try:
+        from ctypes import wintypes as wt
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("d1", wt.DWORD), ("d2", wt.WORD), ("d3", wt.WORD), ("d4", ctypes.c_ubyte * 8)]
+
+        class PROPERTYKEY(ctypes.Structure):
+            _fields_ = [("fmtid", GUID), ("pid", wt.DWORD)]
+
+        class PROPVARIANT(ctypes.Structure):
+            _fields_ = [("vt", wt.USHORT), ("r1", wt.USHORT), ("r2", wt.USHORT), ("r3", wt.USHORT),
+                        ("val", ctypes.c_void_p), ("pad", ctypes.c_void_p)]
+
+        def guid(text):
+            g = GUID()
+            ctypes.oledll.ole32.CLSIDFromString(text, ctypes.byref(g))
+            return g
+
+        ctypes.windll.ole32.CoInitialize(None)
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        store = ctypes.c_void_p()
+        shell32 = ctypes.windll.shell32
+        shell32.SHGetPropertyStoreForWindow.argtypes = [wt.HWND, ctypes.POINTER(GUID),
+                                                        ctypes.POINTER(ctypes.c_void_p)]
+        if shell32.SHGetPropertyStoreForWindow(
+                hwnd, ctypes.byref(guid("{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}")),  # IPropertyStore
+                ctypes.byref(store)) != 0 or not store:
+            return
+        vtbl = ctypes.cast(store, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        set_value = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(PROPERTYKEY),
+                                       ctypes.POINTER(PROPVARIANT))(vtbl[6])
+        release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])
+        fmtid = guid("{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}")  # System.AppUserModel.*
+
+        pyw = Path(sys.executable).with_name("pythonw.exe")
+        if not pyw.exists():
+            pyw = Path(sys.executable)
+        keep = []
+
+        def put(pid, text):
+            buf = ctypes.create_unicode_buffer(text)
+            keep.append(buf)
+            pv = PROPVARIANT(vt=31, val=ctypes.cast(buf, ctypes.c_void_p))  # VT_LPWSTR
+            set_value(store, ctypes.byref(PROPERTYKEY(fmtid, pid)), ctypes.byref(pv))
+
+        put(2, f'"{pyw}" "{Path(__file__).resolve()}"')  # RelaunchCommand
+        put(4, APP_TITLE)                                  # RelaunchDisplayNameResource
+        if APP_ICON.exists():
+            put(3, f"{APP_ICON},0")                        # RelaunchIconResource
+        put(5, APP_ID)                                     # ID (last: it applies the others)
+        release(store)
+    except Exception:
+        pass  # cosmetic: the app works without it
+
+
 def status_tag(text):
     """Color group for an account's status text."""
     t = (text or "").lower()
@@ -1057,11 +1243,12 @@ WEB_PAGE = """<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b1220">
+<meta name="theme-color" content="#0a1222">
 <title>Rejoiner</title>
 <style>
-  :root { --bg:#0b1220; --card:#121c31; --border:#22304f; --fg:#e6e9f5; --dim:#6b7a9e;
-          --good:#4ade80; --warn:#facc15; --bad:#f472b6; --cyan:#67e8f9; --accent:#a78bfa; }
+  /* same colors as the desktop app */
+  :root { --bg:#0a1222; --card:#121c31; --border:#2a3a5c; --fg:#ffffff; --dim:#9aa6bf;
+          --good:#34d399; --warn:#fbbf24; --bad:#ec4899; --cyan:#22d3ee; --accent:#a78bfa; }
   * { box-sizing:border-box; }
   html, body { height:100%; }
   body { margin:0; background:var(--bg); color:var(--fg);
@@ -1602,6 +1789,8 @@ class PresenceWatcher(threading.Thread):
         self.uid_retry = {}  # cookie -> time to try again after a failed lookup
         self.windows = {}   # pid -> {"path", "pos", "uid", "join", "dc", "home"}
         self.last = {}      # account id -> state last posted
+        self.uid_pid = {}   # user id -> this PC's window for that account (in game preferred)
+        self.last_pid = {}  # account id -> window pid last posted
 
     def run(self):
         while not self.stop_evt.is_set():
@@ -1634,6 +1823,7 @@ class PresenceWatcher(threading.Thread):
                 del self.windows[pid]
         patterns = self.app.patterns()
         result = {}
+        uid_pid = {}
         for pid in pids:
             info = self.windows.get(pid)
             if not info:
@@ -1663,7 +1853,10 @@ class PresenceWatcher(threading.Thread):
                     info["dc"] = max(info["dc"], base + m.start())
             if info["uid"] is not None:
                 in_game = info["join"] > max(info["dc"], info["home"])
+                if in_game or not result.get(info["uid"]):
+                    uid_pid[info["uid"]] = pid
                 result[info["uid"]] = result.get(info["uid"], False) or in_game
+        self.uid_pid = uid_pid
         return result
 
     def scan(self):
@@ -1700,6 +1893,10 @@ class PresenceWatcher(threading.Thread):
             if self.last.get(acc["id"]) != state:
                 self.last[acc["id"]] = state
                 self.app.post("presence", acc["id"], state)
+            pid = self.uid_pid.get(uid) if uid is not None else None
+            if self.last_pid.get(acc["id"]) != pid:
+                self.last_pid[acc["id"]] = pid
+                self.app.post("window", acc["id"], pid)
 
 
 def game_windows():
@@ -2051,10 +2248,15 @@ class App(tk.Tk):
         except Exception as e:
             messagebox.showerror("config.json", f"Couldn't read config.json:\n{e}")
             sys.exit(1)
+        if APP_ICON.exists():
+            try:
+                self.iconbitmap(default=str(APP_ICON))  # every window gets the feather icon
+                self.iconbitmap(str(APP_ICON))
+            except tk.TclError:
+                pass
         apply_theme(self)
         if self.cfg["bubbly"] and _PILImage:
             apply_bubbly(self)
-        self.deiconify()
         self.geometry(f"{px(1180)}x{px(720)}")
         self.minsize(px(800), px(460))
 
@@ -2064,6 +2266,8 @@ class App(tk.Tk):
         self.pids = {}
         self.engine = None
         self.presence = {}  # account id -> game / online / offline
+        self.win_pid = {}   # account id -> its Roblox window on this PC (from the watcher)
+        self.pid_started = {}  # pid -> when that window opened (for the runtime column)
         self.dots = {state: self.make_dot(color) for state, color in self.PRESENCE_COLORS.items()}
         self.box_off, self.box_on = self.make_checkbox(False), self.make_checkbox(True)
 
@@ -2072,10 +2276,17 @@ class App(tk.Tk):
         self.refresh_tree()
         self.set_running(False)
         self.after(200, self.drain)
+        self.after(15000, self.tick_runtimes)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.start_web()
         self.watcher = PresenceWatcher(self)
         self.watcher.start()
+
+        # show the window only now, fully built and at its real size (no blank flash)
+        self.update_idletasks()
+        dark_titlebar(self)
+        taskbar_identity(self)
+        self.deiconify()
 
         if not grab_singleton_mutex():
             self.write_log("WARNING: Roblox was already open when this app started. Close every Roblox "
@@ -2158,8 +2369,7 @@ class App(tk.Tk):
         top.pack(fill="x")
         self.add_btn = ttk.Button(top, text="＋  Add  ▾", command=self.show_add_menu)
         self.add_btn.pack(side="left")
-        self.add_menu = tk.Menu(self, tearoff=0, bg=CARD, fg=FG, activebackground=SELECT,
-                                activeforeground=FG, bd=0, font=(FONT, 9))
+        self.add_menu = DarkMenu(self)
         self.add_menu.add_command(label="🍪  Add with cookie", command=self.add)
         self.add_menu.add_command(label="🌐  Log in with browser", command=self.add_via_browser)
         gap = (px(6), 0)  # same space between every toolbar item
@@ -2234,7 +2444,7 @@ class App(tk.Tk):
         self.log_box.tag_configure("bad", foreground=PINK)
 
         # accounts card
-        cols = ("on", "name", "game", "server", "status", "pid")
+        cols = ("on", "name", "game", "server", "status", "runtime", "pid")
         card_outer, card = make_card(self)
         card_outer.pack(fill="both", expand=True, padx=px(14), pady=px(8))
         title_row = tk.Frame(card, bg=CARD)
@@ -2258,6 +2468,7 @@ class App(tk.Tk):
         for c, text, w, anchor in [("on", "", 40, "center"), ("name", "ACCOUNT", 160, "w"),
                                    ("game", "GAME", 210, "w"), ("server", "SERVER", 120, "w"),
                                    ("status", "STATUS", 300, "w"),
+                                   ("runtime", "RUNTIME", 90, "center"),
                                    ("pid", "PID", 70, "center")]:
             self.tree.heading(c, text=text, anchor=anchor)
             self.tree.column(c, width=px(w), anchor=anchor, stretch=(c in ("game", "status")))
@@ -2395,6 +2606,10 @@ class App(tk.Tk):
                     _, acc_id, got = ev
                     # opens a dialog: run it outside this loop so events keep flowing
                     self.after(0, lambda a=acc_id, g=got: self.finish_browser_login(a, g))
+                elif ev[0] == "window":
+                    _, acc_id, pid = ev
+                    self.win_pid[acc_id] = pid
+                    self.update_runtime(acc_id)
                 elif ev[0] == "presence":
                     _, acc_id, state = ev
                     self.presence[acc_id] = state
@@ -2530,7 +2745,41 @@ class App(tk.Tk):
         status = self.row_status(a)
         return ("✓" if a["enabled"] else "", self.shown_name(a["name"]), self.game_label(a), self.server_label(a),
                 f"{self.STATUS_ICON[status_tag(status)]}  {status}",
-                self.pids.get(a["id"]) or "")
+                self.runtime_text(a["id"]), self.pids.get(a["id"]) or "")
+
+    def runtime_text(self, acc_id):
+        """How long this account's current Roblox window has been open (resets on rejoin)."""
+        pid = self.pids.get(acc_id) or self.win_pid.get(acc_id)
+        if not pid:
+            return ""
+        started = self.pid_started.get(pid)
+        if started is None:
+            try:
+                started = self.pid_started[pid] = psutil.Process(pid).create_time()
+            except psutil.Error:
+                return ""
+        secs = max(0, int(time.time() - started))
+        d, rest = divmod(secs, 86400)
+        h, rest = divmod(rest, 3600)
+        m = rest // 60
+        if d:
+            return f"{d}d {h}h"
+        if h:
+            return f"{h}h {m:02d}m"
+        return f"{m}m" if m else "<1m"
+
+    def update_runtime(self, acc_id=None):
+        for i in ([acc_id] if acc_id else self.tree.get_children()):
+            if self.tree.exists(i):
+                self.tree.set(i, "runtime", self.runtime_text(i))
+
+    def tick_runtimes(self):
+        """Keep the runtime column counting up."""
+        self.update_runtime()
+        if len(self.pid_started) > 200:  # forget windows that are long gone
+            live = set(self.pids.values()) | set(self.win_pid.values())
+            self.pid_started = {p: t for p, t in self.pid_started.items() if p in live}
+        self.after(15000, self.tick_runtimes)
 
     def row_tags(self, a, index):
         tags = [status_tag(self.row_status(a))]
@@ -2918,22 +3167,65 @@ class App(tk.Tk):
             self.start_web()
             if not self.web:
                 return
-        url, ts_url = self.web.url(), self.web.tailscale_url()
-        self.clipboard_clear()
-        self.clipboard_append(ts_url or url)
+        self.phone_link_window(self.web.url(), self.web.tailscale_url())
+
+    def phone_link_window(self, url, ts_url):
+        """Both phone-view links, each with its own Copy button."""
+        parent = self.settings_win if self.settings_win and self.settings_win.winfo_exists() else self
+        win = tk.Toplevel(parent)
+        win.title("Phone view")
+        win.resizable(False, False)
+        win.transient(parent)
+        dark_titlebar(win)
+        body = ttk.Frame(win, padding=px(16))
+        body.pack(fill="both", expand=True)
+        r = 0
+
+        def link_row(title, hint, link):
+            nonlocal r
+            ttk.Label(body, text=title, font=(FONT, 10, "bold")).grid(
+                row=r, column=0, columnspan=2, sticky="w", pady=(px(12) if r else 0, 0))
+            ttk.Label(body, text=hint, foreground=FG_DIM, font=(FONT, 8)).grid(
+                row=r + 1, column=0, columnspan=2, sticky="w")
+            ent = ttk.Entry(body, width=52)
+            ent.insert(0, link)
+            ent.configure(state="readonly")
+            ent.grid(row=r + 2, column=0, sticky="nswe", pady=(px(4), 0))
+            btn = ttk.Button(body, text="Copy")
+
+            def copy():
+                self.clipboard_clear()
+                self.clipboard_append(link)
+                btn.configure(text="Copied ✓")
+                win.after(1500, lambda: btn.winfo_exists() and btn.configure(text="Copy"))
+
+            btn.configure(command=copy)
+            btn.grid(row=r + 2, column=1, sticky="nse", padx=(px(8), 0), pady=(px(4), 0))
+            r += 3
+
         if ts_url:
-            msg = ("Open this on your phone. Tailscale must be on there too, then it works "
-                   f"anywhere (cellular or any Wi-Fi):\n\n{ts_url}\n\n"
-                   f"Same Wi-Fi as this PC only:\n\n{url}\n\n"
-                   "The Tailscale link is copied to the clipboard. ")
-        else:
-            msg = ("Open this on your phone (it must be on the same Wi-Fi as this PC):"
-                   f"\n\n{url}\n\nCopied to the clipboard. To use it away from home, install "
-                   "Tailscale on this PC and your phone, then open this again. ")
-        messagebox.showinfo(APP_TITLE, msg + "Anyone with the link who can reach this PC can see "
-                                             "account names and the log (never cookies). If it won't "
-                                             "load, allow Python through Windows Firewall (for "
-                                             "Tailscale, on public networks too).", parent=self)
+            link_row("🌍  Anywhere (Tailscale)",
+                     "Works on cellular or any Wi-Fi. Your phone needs Tailscale on too.", ts_url)
+        link_row("🏠  Same Wi-Fi", "Only works when your phone is on the same Wi-Fi as this PC.", url)
+        if not ts_url:
+            ttk.Label(body, text="To use it away from home, install Tailscale on this PC and your "
+                                 "phone, then open this again.", foreground=FG_DIM,
+                      font=(FONT, 8), wraplength=px(460), justify="left").grid(
+                row=r, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
+            r += 1
+        ttk.Label(body, text="Anyone with a link who can reach this PC can see account names and "
+                             "the log (never cookies). If it won't load, allow Python through Windows "
+                             "Firewall (for Tailscale, on public networks too).",
+                  foreground=FG_DIM, font=(FONT, 8), wraplength=px(460), justify="left").grid(
+            row=r, column=0, columnspan=2, sticky="w", pady=(px(12), 0))
+        ttk.Button(body, text="Done", command=win.destroy).grid(
+            row=r + 1, column=0, columnspan=2, sticky="e", pady=(px(14), 0))
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.update_idletasks()  # centre it over the window it came from
+        x = parent.winfo_rootx() + (parent.winfo_width() - win.winfo_reqwidth()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - win.winfo_reqheight()) // 2
+        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        win.grab_set()
 
     def on_close(self):
         """Quit completely: stop auto-rejoin, any 'Launch Selected' batch, the status
@@ -2975,7 +3267,7 @@ if __name__ == "__main__":
     enable_dpi_awareness()
     # own taskbar identity, so Windows shows the window's feather icon instead of pythonw's
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("RobloxAutoRejoiner")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     except (AttributeError, OSError):
         pass
     app = App()
