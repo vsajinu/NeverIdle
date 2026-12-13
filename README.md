@@ -24,7 +24,7 @@ Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox
 - **Add accounts by cookie or by logging in.** **Add ▾ → Log in with browser** opens a Chrome window: log in normally and the account is added.
 - **Browser** opens Chrome already logged in as the selected account. Each account has its own Chrome profile.
 - **Per-account game:** a public game (place ID or link) or a private server link. Each account can also launch maximized.
-- **Per-account FPS cap.** Set it in **Edit** (leave it blank for no cap). See [FPS cap](#fps-cap) below.
+- **Per-account FPS cap.** Set it in **Edit** (leave it blank for no cap).
 - **Kill** closes the selected accounts' Roblox windows. With every account selected it reads **Kill All** and closes every Roblox window. **Hide Usernames** is there for screen sharing.
 - **Cleans up Roblox's tray icons.** It closes Roblox's leftover background tray processes, but never the one Roblox still needs.
 - **Statistics** (chart button, bottom right, next to the gear): current session uptime, total playtime today, successful and failed rejoins, connection uptime, last disconnect, longest uninterrupted session and average recovery time, overall and per account. Saved on your PC for 30 days.
@@ -56,19 +56,6 @@ The setup wizard walks you through this on first launch.
 Drag accounts to reorder them. The top one launches first.
 
 **Open this app before Roblox.** It needs to start first for Roblox to allow more than one window.
-
-## FPS cap
-
-Roblox has no FPS setting for a single window: every client reads the same settings when it
-starts. So just before an account launches, the app writes that account's cap into Roblox's
-**Maximum Frame Rate** setting and the `DFIntTaskSchedulerTargetFps` fast flag. Accounts are
-launched one at a time, so each window starts with its own cap. Your own frame rate setting is
-saved and put back when an account with no cap launches.
-
-- Sometimes Roblox hands a launch to a background process that started earlier. That window can
-  keep the cap it started with. **Kill All** and launch again to fix it.
-- Roblox now limits which fast flags it accepts, so the flag may be ignored. The cap then comes
-  only from the in-game setting, which reliably works for its own values (such as 30, 60 or 144).
 
 ## Your accounts are stored on your PC
 
