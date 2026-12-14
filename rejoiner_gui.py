@@ -52,7 +52,7 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
 FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -1858,7 +1858,7 @@ class WebView:
                 "id": a["id"], "name": app.shown_name(a["name"]), "enabled": a["enabled"],
                 "game": str(app.game_label(a)), "server": app.server_label(a),
                 "status": status, "icon": app.STATUS_ICON[status_tag(status)], "tag": status_tag(status),
-                "runtime": app.runtime_text(a["id"]), "pid": app.pids.get(a["id"]) or None,
+                "runtime": app.runtime_text(a["id"]), "pid": app.shown_pid(a["id"]) or None,
                 "presence": app.presence.get(a["id"], "offline")})
         summary, per_account = app.stats_summary()
         entries = list(app.activity.entries)
@@ -3349,6 +3349,8 @@ class App(tk.Tk):
                     _, acc_id, pid = ev
                     self.win_pid[acc_id] = pid
                     self.update_runtime(acc_id)
+                    if self.tree.exists(acc_id):
+                        self.tree.set(acc_id, "pid", self.shown_pid(acc_id) or "")
                 elif ev[0] == "presence":
                     _, acc_id, state = ev
                     self.presence[acc_id] = state
@@ -3772,11 +3774,16 @@ class App(tk.Tk):
         status = self.row_status(a)
         return ("✓" if a["enabled"] else "", self.shown_name(a["name"]), self.game_label(a), self.server_label(a),
                 f"{self.STATUS_ICON[status_tag(status)]}  {status}",
-                self.runtime_text(a["id"]), self.pids.get(a["id"]) or "")
+                self.runtime_text(a["id"]), self.shown_pid(a["id"]) or "")
+
+    def shown_pid(self, acc_id):
+        """This account's Roblox window: the one auto-rejoin launched, else whatever window
+        the scanner found open for it (so it's filled in as soon as the app opens)."""
+        return self.pids.get(acc_id) or self.win_pid.get(acc_id)
 
     def runtime_text(self, acc_id):
         """How long this account's current Roblox window has been open (resets on rejoin)."""
-        pid = self.pids.get(acc_id) or self.win_pid.get(acc_id)
+        pid = self.shown_pid(acc_id)
         if not pid:
             return ""
         started = self.pid_started.get(pid)
