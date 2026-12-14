@@ -61,7 +61,6 @@ See [BUILDING.md](BUILDING.md).
 | Add Accounts | Add an account by logging in normally or by pasting its cookie | **Add ▾ → Log In With Browser**, or **Add With Cookie** |
 | Browser | Opens Chrome already logged in as the account, with its own profile per account | Select an account, then press **Browser** |
 | Per-Account Game | Each account can have its own public game or private server, and can launch maximized | Select an account, then press **Edit** |
-| Per-Account FPS Cap | Limits the frame rate of each account's window | **Edit**, leave it blank for no cap |
 | Kill | Closes the selected accounts' Roblox windows. With every account selected it reads **Kill All** and closes every Roblox window | Select accounts, then press **Kill** |
 | Hide Usernames | Hides account names for screen sharing | Tick **Hide Usernames** |
 | Activity Log | Every event with its level (SUCCESS, INFO, WARNING, ERROR, RETRY). Search, filter by account, show errors only, export a sanitized copy (usernames and private details removed) or clear it | The **Activity** panel at the bottom |
@@ -72,6 +71,6 @@ See [BUILDING.md](BUILDING.md).
 | Setup Wizard | Walks you through adding accounts and picking startup options on first launch | Run it again from **⚙ Settings** |
 | Update Notifications | An **Update** button appears when a new version is released | Bottom right of the app |
 
-## Preview (Version 1.0.3)
+## Preview (Version 1.0.4)
 
 ![The app with 8 accounts (usernames hidden)](docs/screenshot.png)
