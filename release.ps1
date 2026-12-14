@@ -37,8 +37,9 @@ $text = [regex]::Replace($text, '(?m)^APP_VERSION = "[\d.]+"', "APP_VERSION = `"
 [IO.File]::WriteAllText($py, $text, (New-Object Text.UTF8Encoding($false)))
 Write-Host "Version: $current -> $Version"
 foreach ($readme in @("$PSScriptRoot\README.md")) {   # "## Preview (Version x.y.z)"
+    # only the top (newest) preview heading: older previews below keep their version
     $t = [IO.File]::ReadAllText($readme)
-    $t = [regex]::Replace($t, '(?m)^## Preview \(Version [\d.]+\)', "## Preview (Version $Version)")
+    $t = ([regex]'(?m)^## Preview \(Version [\d.]+\)').Replace($t, "## Preview (Version $Version)", 1)
     [IO.File]::WriteAllText($readme, $t, (New-Object Text.UTF8Encoding($false)))
 }
 
