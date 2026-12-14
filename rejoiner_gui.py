@@ -2751,20 +2751,63 @@ def _set_fps_setting(cap, all_caps=()):
             f.write_text(FPS_XML_RE.sub(lambda x: f"{x.group(1)}{new}{x.group(3)}", text, 1),
                          encoding="utf-8")
         except OSError:
-            return
+            return new
     try:
         FPS_STATE.parent.mkdir(parents=True, exist_ok=True)
         FPS_STATE.write_text(json.dumps(state), encoding="utf-8")
     except OSError:
         pass
+    return new
+
+
+# A new Roblox window reads "Maximum Frame Rate" seconds after it starts, once its game
+# has loaded, not right away. If the next account's launch changes the setting before
+# then, the window gets the wrong cap (each one ends up with the cap meant for the next).
+# So a different cap is only written once the last launched window is in its game.
+_fps_last = {"cap": None, "at": 0.0, "before": set()}
+FPS_READY_RE = re.compile(r"client ready|stage:UGCGame|stage:(?:Initialized)?LuaApp")
+FPS_SETTLE_SEC = 8    # after the window is ready, before the setting may change
+FPS_WAIT_MAX_SEC = 45
+
+
+def _wait_until_cap_read():
+    """Block until the window from the last launch has had time to read its cap."""
+    start = _fps_last["at"]
+    if not start:
+        return
+    ready_at = None
+    while time.time() - start < FPS_WAIT_MAX_SEC:
+        new = [p for p in _roblox_procs()
+               if p["pid"] not in _fps_last["before"] and p["started"] >= start - 2]
+        if not new and time.time() - start > 15:
+            return  # no window came from that launch (handed off or failed)
+        for p in new:
+            path = find_log_for_pid(p["pid"])
+            try:
+                text = open(path, encoding="utf-8", errors="ignore").read() if path else ""
+            except OSError:
+                text = ""
+            if FPS_READY_RE.search(text):
+                ready_at = ready_at or time.time()
+        if ready_at and time.time() - ready_at >= FPS_SETTLE_SEC:
+            return
+        time.sleep(0.5)
 
 
 def apply_fps_cap(cap, all_caps=()):
     """Set (or clear) the FPS cap the next Roblox client will start with.
-    all_caps: every account's cap, so none of them is mistaken for the user's own setting."""
+    all_caps: every account's cap, so none of them is mistaken for the user's own setting.
+    Call it right before launching: it notes the launch, so the next call with a different
+    cap waits until this window has picked up its own."""
+    cap = clean_fps(cap)
     with _fps_lock:
-        _set_fps_flag(clean_fps(cap))
-        _set_fps_setting(clean_fps(cap), all_caps)
+        if _fps_last["at"] and cap != _fps_last["cap"]:
+            _wait_until_cap_read()
+        _set_fps_flag(cap)
+        _set_fps_setting(cap, all_caps)
+        _fps_last["cap"] = cap
+        _fps_last["before"] = {p["pid"] for p in _roblox_procs()}
+        _fps_last["at"] = time.time()
 
 
 def quick_launch(acc, all_caps=()):
