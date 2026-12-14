@@ -57,6 +57,7 @@ See [BUILDING.md](BUILDING.md).
 | Auto-Rejoin | Checks every window every few seconds and rejoins the account if it crashed, closed, froze, got disconnected or kicked, sits on the home screen, or never got into a game. If the internet drops, it waits for it to come back | Press **Start** |
 | Launch Selected | Launches only the accounts you pick, without turning on auto-rejoin | Select accounts, then press **Launch Selected** (**Select All** selects every account) |
 | Online Dots | Shows which accounts are **in game** (green) or **online** (blue), even when auto-rejoin is off | Always on |
+| Runtime and PID | Shows how long each account's Roblox window has been open and its process ID, even when auto-rejoin is off | Always on |
 | Game Names | Looks up each account's game and shows it with **Public** or **Private** | Always on |
 | Add Accounts | Add an account by logging in normally or by pasting its cookie | **Add ▾ → Log In With Browser**, or **Add With Cookie** |
 | Browser | Opens Chrome already logged in as the account, with its own profile per account | Select an account, then press **Browser** |
@@ -71,6 +72,6 @@ See [BUILDING.md](BUILDING.md).
 | Setup Wizard | Walks you through adding accounts and picking startup options on first launch | Run it again from **⚙ Settings** |
 | Update Notifications | An **Update** button appears when a new version is released | Bottom right of the app |
 
-## Preview (Version 1.0.4)
+## Preview (Version 1.0.5)
 
 ![The app with 8 accounts (usernames hidden)](docs/screenshot.png)
