@@ -1620,34 +1620,34 @@ WEB_PAGE = """<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0a1222">
+<meta name="theme-color" content="#292929">
 <title>NeverIdle</title>
 <meta name="apple-mobile-web-app-title" content="NeverIdle">
 <link rel="icon" type="image/png" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon.png">
 <style>
-  /* same colors as the desktop app */
-  :root { --bg:#0a1222; --card:#0f1930; --field:#121c31; --row:#16213b; --border:#2a3a5c; --fg:#ffffff;
-          --dim:#9aa6bf; --faint:#5b6785; --good:#34d399; --warn:#fbbf24; --bad:#ec4899; --red:#f87171;
-          --cyan:#22d3ee; --blue:#60a5fa; --accent:#a78bfa; --violet:#8b5cf6; --select:#3b2a6e; }
+  /* same colors and flat square look as the desktop app */
+  :root { --bg:#292929; --card:#1e1f28; --field:#3a3a3a; --row:#2c2d38; --edge:#828790; --border:#0d0d0d;
+          --hover:#3a3a3a; --fg:#ffffff; --dim:#a0a0a0; --faint:#8a8a8a; --good:#6fd08c; --warn:#fbbf24;
+          --bad:#ff6b6b; --red:#f87171; --cyan:#22d3ee; --blue:#60a5fa; --accent:#4ca0e8; --select:#0078d4; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { height:100%; }
   body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif;
          height:100vh; height:100dvh; overflow:hidden; display:flex; flex-direction:column;
          padding:calc(6px + env(safe-area-inset-top)) 10px calc(8px + env(safe-area-inset-bottom)); }
   header { display:flex; align-items:center; gap:10px; padding:4px 2px 8px; flex:none; }
-  header img { width:30px; height:30px; border-radius:8px; }
+  header img { width:30px; height:30px; border-radius:6px; }
   header h1 { font-size:17px; margin:0; flex:1; }
-  .pill { font-size:12px; font-weight:700; padding:4px 11px; border-radius:99px; background:var(--field);
+  .pill { font-size:12px; font-weight:700; padding:4px 11px; background:var(--bg);
           border:1px solid var(--border); color:var(--dim); white-space:nowrap; }
-  .pill.live { color:var(--good); border-color:#1f5f3a; }
+  .pill.live { color:var(--good); }
   .tabs { display:flex; gap:6px; flex:none; margin-bottom:8px; }
-  .tabs button { flex:1; font-family:inherit; font-size:13px; font-weight:600; color:var(--dim); background:var(--field);
-                 border:1px solid var(--border); border-radius:99px; padding:7px 0; }
-  .tabs button.on { color:#fff; background:var(--violet); border-color:var(--accent); }
+  .tabs button { flex:1; font-family:inherit; font-size:14px; color:var(--fg); background:var(--bg);
+                 border:1px solid var(--border); border-radius:0; padding:8px 0; }
+  .tabs button.on { background:var(--select); border-color:var(--select); }
   .view { display:none; flex:1 1 0; min-height:0; flex-direction:column; gap:8px; }
   .view.on { display:flex; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:10px 12px;
+  .card { background:var(--card); border:1px solid var(--edge); padding:10px 12px;
           display:flex; flex-direction:column; min-height:0; }
   .title { display:flex; align-items:center; gap:8px; font-size:11px; font-weight:700; letter-spacing:.06em;
            color:var(--accent); margin-bottom:6px; flex:none; }
@@ -1662,35 +1662,34 @@ WEB_PAGE = """<!DOCTYPE html>
   .acc .rt { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
   .acc .meta { color:var(--dim); font-size:12px; margin:2px 0 0 18px; }
   .acc .st { font-size:12.5px; margin:1px 0 0 18px; }
-  .dot { width:10px; height:10px; border-radius:50%; flex:none; background:#33405e; }
+  .dot { width:10px; height:10px; border-radius:50%; flex:none; background:#4a4a55; }
   .dot.game { background:#22c55e; } .dot.online { background:#3b82f6; }
   .good { color:var(--good); } .warn { color:var(--warn); } .bad { color:var(--bad); } .idle { color:var(--dim); }
   #logCard { flex:1 1 0; }
   /* search gets its own full-width row; the filters sit in a row under it */
   .tools { display:flex; flex-wrap:wrap; gap:6px; flex:none; margin-bottom:6px; }
   .tools input, .tools select { min-width:0; font-family:inherit; color:var(--fg); background:var(--field);
-          border:1px solid var(--border); outline:none; }
-  .tools input { flex:1 1 100%; font-size:16px; border-radius:12px; padding:8px 12px; }  /* 16px: no iPhone zoom */
+          border:1px solid var(--field); border-radius:0; outline:none; }
+  .tools input { flex:1 1 100%; font-size:16px; padding:8px 12px; }  /* 16px: no iPhone zoom */
   .tools input::placeholder { color:var(--faint); }
-  .tools input:focus { border-color:var(--violet); }
-  .tools select { flex:0 1 auto; max-width:46%; font-size:12px; font-weight:600; border-radius:99px; padding:6px 10px;
-                  text-overflow:ellipsis; }
-  .chip { font-family:inherit; font-size:12px; font-weight:600; color:var(--dim); background:var(--field); border:1px solid var(--border);
-          border-radius:99px; padding:6px 10px; white-space:nowrap; }
-  .chip.on { color:#fff; background:#3a1626; border-color:var(--bad); }
+  .tools input:focus { border-color:var(--select); }
+  .tools select { flex:1 1 auto; font-size:13px; padding:6px 10px; text-overflow:ellipsis; }
+  .chip { font-family:inherit; font-size:13px; color:var(--fg); background:var(--bg); border:1px solid var(--border);
+          border-radius:0; padding:6px 14px; white-space:nowrap; }
+  .chip:active { background:var(--hover); }
   #log { flex:1; font:11.5px/1.55 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
-  #log .l { padding:2px 0 2px 2px; word-break:break-word; border-radius:6px; }
+  #log .l { padding:2px 0 2px 2px; word-break:break-word; }
   #log .l:active { background:var(--select); }
-  #log .t { color:#6b7a9e; } #log .nm { color:var(--cyan); font-weight:700; }
+  #log .t { color:var(--faint); } #log .nm { color:var(--cyan); font-weight:700; }
   #log .day { color:var(--faint); text-align:center; margin:6px 0 2px; font-size:11px; }
-  .lv-success { color:var(--good); } .lv-info { color:var(--blue); } .lv-warning { color:var(--warn); }
+  .lv-success { color:#34d399; } .lv-info { color:var(--blue); } .lv-warning { color:var(--warn); }
   .lv-error { color:var(--red); } .lv-retry { color:var(--accent); } .m-error { color:#fca5a5; }
-  mark { background:#4c3a8a; color:inherit; border-radius:3px; }
+  mark { background:#264f78; color:inherit; }
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; flex:none; }
-  .stat { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:10px 12px; }
+  .stat { background:var(--card); border:1px solid var(--edge); padding:10px 12px; }
   .stat .v { font-size:21px; font-weight:800; }
   .stat .k { font-size:12px; margin-top:1px; } .stat .s { font-size:11px; color:var(--dim); }
-  .c-accent { color:var(--accent); } .c-cyan { color:var(--cyan); } .c-good { color:var(--good); }
+  .c-accent { color:var(--accent); } .c-cyan { color:var(--cyan); } .c-good { color:#34d399; }
   .c-bad { color:var(--bad); } .c-warn { color:var(--warn); }
   .srow { padding:8px 2px; border-top:1px solid var(--row); font-size:12.5px; }
   .srow:first-child { border-top:0; } .srow b { display:block; margin-bottom:3px; }
@@ -1698,26 +1697,25 @@ WEB_PAGE = """<!DOCTYPE html>
   #bar { color:var(--dim); font-size:12px; flex:none; padding:6px 2px 0; display:flex; gap:6px; align-items:center; }
   #bar .d { color:var(--dim); } #bar.live .d { color:var(--good); } #bar.live { color:var(--fg); }
   .empty { color:var(--dim); padding:10px 4px; }
-  #msg { color:#fff; background:#3a1626; border:1px solid var(--bad); border-radius:12px; padding:8px 10px;
+  #msg { color:#fff; background:#3a2020; border:1px solid var(--bad); padding:8px 10px;
          margin-bottom:8px; display:none; flex:none; font-size:13px; }
   .ctl { display:none; gap:6px; flex:none; }
   body.control .ctl { display:flex; }
   .ctlonly { display:none; } body.control .ctlonly { display:inline-block; }
-  #clr { color:#fff; background:#3a1626; border-color:var(--bad); }
-  #clr:active { background:var(--bad); }
-  .btn { flex:1; font-family:inherit; font-size:13px; font-weight:700; color:var(--fg); background:var(--field);
-         border:1px solid var(--border); border-radius:12px; padding:9px 4px; white-space:nowrap; }
-  .btn:active { background:var(--select); }
-  .btn:disabled { opacity:.45; }
-  .btn.go { background:#123a2a; border-color:#1f6f4a; color:var(--good); }
-  .btn.halt { background:#3a1626; border-color:var(--bad); color:#fda4c8; }
-  .btn.danger { color:#fda4c8; }
+  /* flat square buttons: window-coloured, thin dark edge; Start / Stop only colour their text */
+  .btn { flex:1; font-family:inherit; font-size:14px; color:var(--fg); background:var(--bg);
+         border:1px solid var(--border); border-radius:0; padding:9px 4px; white-space:nowrap; }
+  .btn:active { background:var(--hover); }
+  .btn:disabled { color:var(--dim); }
+  .btn.go { color:var(--good); font-weight:700; }
+  .btn.halt { color:var(--bad); font-weight:700; }
+  .btn.danger { color:var(--bad); }
   .acc.can { cursor:pointer; }
-  .acc.open { background:var(--row); border-radius:12px; }
+  .acc.open { background:var(--row); }
   .acts { display:flex; gap:6px; margin:8px 0 2px 18px; }
-  .acts .btn { padding:7px 4px; font-size:12.5px; }
+  .acts .btn { padding:7px 4px; font-size:13px; }
   #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%);
-           background:var(--violet); color:#fff; font-weight:700; padding:7px 14px; border-radius:99px;
+           background:var(--select); color:#fff; font-weight:700; padding:7px 14px;
            opacity:0; transition:opacity .2s; pointer-events:none; }
 </style></head>
 <body>
@@ -1740,8 +1738,7 @@ WEB_PAGE = """<!DOCTYPE html>
     <div class="tools">
       <input id="q" type="search" placeholder="Search Events…" autocomplete="off">
       <select id="who"><option value="*">All Accounts</option></select>
-      <button class="chip" id="err">Errors Only</button>
-      <button class="chip ctlonly" id="clr">🗑 Clear</button>
+      <button class="chip ctlonly" id="clr">Clear</button>
     </div>
     <div class="scroll" id="log"><div class="empty">No activity yet.</div></div>
   </div>
@@ -1764,7 +1761,7 @@ if (q.get('key')) { localStorage.rejoinKey = q.get('key'); history.replaceState(
 const key = localStorage.rejoinKey || '';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let since = 0, boot = '', cleared = '', failed = 0, logs = [], query = '', who = '*', errOnly = false;
+let since = 0, boot = '', cleared = '', failed = 0, logs = [], query = '', who = '*';
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
@@ -1772,10 +1769,8 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
 });
 $('q').oninput = () => { query = $('q').value.trim().toLowerCase(); renderLog(true); };
 $('who').onchange = () => { who = $('who').value; renderLog(true); };
-$('err').onclick = () => { errOnly = !errOnly; $('err').classList.toggle('on', errOnly); renderLog(true); };
 
 function matches(l) {
-  if (errOnly && l.lv !== 'error') return false;
   if (who !== '*' && l.name !== who) return false;
   if (query && !(l.m + ' ' + l.name + ' ' + l.label).toLowerCase().includes(query)) return false;
   return true;
@@ -1804,7 +1799,7 @@ function renderLog(full) {
     box.insertAdjacentHTML('beforeend', shown.map(withDay).join(''));
     box.scrollTop = box.scrollHeight;
   }
-  const filtered = errOnly || who !== '*' || query;
+  const filtered = who !== '*' || query;
   $('logcnt').textContent = filtered ? `${shown.length} of ${logs.length} events` : `${logs.length} events`;
   return atBottom;
 }
@@ -2541,10 +2536,6 @@ class Engine(threading.Thread):
             self.retry_later(acc, st, "Cookie expired" if "expired" in str(e) else f"Launch failed: {e}")
             return
 
-        if stale_tray_record():
-            self.log("Roblox's launch record is broken (its tray process was closed while games "
-                     "were open), so this launch will probably fail. Close EVERY Roblox window "
-                     "once to reset it.", acc["name"])
         before = roblox_pids()
         folder, note = launch_roblox(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")), s)
         if note:
@@ -2572,6 +2563,16 @@ class Engine(threading.Thread):
 
         if not st["pid"]:
             if not self.stop_evt.is_set():
+                # only now say the launch record may be to blame: before a launch it's just
+                # a guess, and Roblox often launches fine anyway
+                try:
+                    stale = stale_tray_record()
+                except Exception:
+                    stale = False
+                if stale:
+                    self.log("Roblox's launch record looks broken (its tray process was closed while "
+                             "games were open). If launches keep failing, close EVERY Roblox window "
+                             "once to reset it.", acc["name"], "warning")
                 self.retry_later(acc, st, "Client never opened")
             return
         if folder:
@@ -3218,7 +3219,6 @@ class App(tk.Tk):
         self.activity = ActivityLog()
         self.log_query = ""
         self.log_account = None      # raw account name to show, or None for all
-        self.log_errors_only = False
         self.log_view = []           # displayed line n (1-based) -> entry (None = day header)
         self.build_ui()
         self.refresh_tree()
@@ -3592,12 +3592,8 @@ class App(tk.Tk):
         self.log_acc_btn = ttk.Button(tools, text="👤  All Accounts  ▾", command=self.pick_log_account,
                                       style="Card.TButton")
         self.log_acc_btn.pack(side="left", padx=(0, px(8)))
-        self.log_err = tk.Label(tools, text="  Errors Only", font=(FONT, 9), bg=CARD, fg=FG,
-                                compound="left", image=self.box_off, cursor="hand2")
-        self.log_err.pack(side="left", padx=(0, px(8)))
-        self.log_err.bind("<Button-1>", lambda e: self.toggle_errors_only())
         ttk.Button(tools, text="⤓  Export", command=self.export_logs, style="Card.TButton").pack(side="left")
-        ttk.Button(tools, text="🗑  Clear", command=self.clear_logs, style="CardDanger.TButton").pack(
+        ttk.Button(tools, text="Clear", command=self.clear_logs, style="Card.TButton").pack(
             side="left", padx=(px(8), 0))
 
         wrap = self.log_wrap = tk.Frame(card, bg=CARD)
@@ -3646,8 +3642,6 @@ class App(tk.Tk):
             save_config(self.cfg)
 
     def log_matches(self, e):
-        if self.log_errors_only and e["lv"] != "error":
-            return False
         if self.log_account is not None and e["n"] != self.log_account:
             return False
         if self.log_query:
@@ -3703,7 +3697,7 @@ class App(tk.Tk):
         if shown is None:
             shown = sum(1 for e in self.log_view if e is not None)
         total = len(self.activity.entries)
-        filtered = self.log_errors_only or self.log_account is not None or self.log_query
+        filtered = self.log_account is not None or self.log_query
         self.log_count.configure(text=f"{shown} of {total} events" if filtered else f"{total} events")
 
     def write_log(self, text, name=None, level=None):
@@ -3727,11 +3721,6 @@ class App(tk.Tk):
     def apply_log_search(self):
         self._search_job = None
         self.log_query = self.log_search.get().strip().lower()
-        self.render_log()
-
-    def toggle_errors_only(self):
-        self.log_errors_only = not self.log_errors_only
-        self.log_err.configure(image=self.box_on if self.log_errors_only else self.box_off)
         self.render_log()
 
     def set_log_account(self, name):
@@ -3811,8 +3800,6 @@ class App(tk.Tk):
         filters = []
         if self.log_account is not None:
             filters.append("account " + (names.get(self.log_account) or "app messages"))
-        if self.log_errors_only:
-            filters.append("errors only")
         if self.log_query:
             filters.append(f'search "{sanitize(self.log_query, names)}"')
         lines = [f"{APP_TITLE} - activity log (sanitized)",
@@ -4527,7 +4514,6 @@ class App(tk.Tk):
             messagebox.showinfo(APP_TITLE, "Still rejoining the selected accounts - press start "
                                            "again once that's done.", parent=self)
             return
-        self.fix_launch_record("They'll be rejoined right after.")
         self.engine = Engine(self)
         self.engine.start()
         self.session_started = time.time()
@@ -4611,21 +4597,6 @@ class App(tk.Tk):
                     pass
             kill(p["pid"])
         self.write_log(f"Killed all Roblox instances ({len(procs)} process(es)).")
-
-    def fix_launch_record(self, after):
-        """If Roblox's launch record is broken, offer to close every Roblox window to reset it."""
-        try:
-            stale = stale_tray_record()
-        except Exception:
-            stale = False
-        if stale and messagebox.askyesno(
-                APP_TITLE, "Roblox's launch record is broken (a Roblox tray process was closed while "
-                           "games were open), so new Roblox windows would close right after opening.\n\n"
-                           f"Close ALL Roblox windows now to reset it? {after}", parent=self):
-            for p in _roblox_procs():
-                kill(p["pid"])
-            self.write_log("Closed all Roblox windows to reset Roblox's launch record.")
-            time.sleep(2)
 
     def stop(self):
         if self.engine:
@@ -4769,14 +4740,6 @@ class App(tk.Tk):
                 return
             if getattr(self, "oneshot", None) and self.oneshot.is_alive():
                 self.write_log("Phone: can't start yet - still launching the last batch.", level="warning")
-                return
-            try:
-                stale = stale_tray_record()
-            except Exception:
-                stale = False
-            if stale:
-                self.write_log("Phone: can't start - Roblox's launch record is broken. "
-                               "Tap close all first, then start.", level="warning")
                 return
             self.write_log("Start pressed on phone.")
             self.engine = Engine(self)
