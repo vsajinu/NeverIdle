@@ -52,7 +52,7 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
 FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -74,7 +74,7 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 
 DEFAULT_SETTINGS = {
     "check_interval_sec": 30,
-    "seconds_between_launches": 1,
+    "seconds_between_launches": 3,  # start to start; see MIN_LAUNCH_GAP
     "launch_timeout_sec": 90,
     "min_seconds_between_rejoins": 20,
     "join_timeout_sec": 150,  # launched but never got into a game -> rejoin
@@ -809,6 +809,19 @@ def decrypt_cookie(stored):
     return _dpapi(base64.b64decode(stored[len(DPAPI_PREFIX):]), False).decode("utf-8")
 
 
+# The smallest Launch Gap in Settings (seconds from one launch's start to the next).
+MIN_LAUNCH_GAP = 3
+
+
+def fix_settings(settings):
+    try:
+        gap = int(settings.get("seconds_between_launches", MIN_LAUNCH_GAP))
+    except (TypeError, ValueError):
+        gap = MIN_LAUNCH_GAP
+    settings["seconds_between_launches"] = max(MIN_LAUNCH_GAP, min(120, gap))
+    return settings
+
+
 def load_config():
     cfg = {}
     if CONFIG_PATH.exists():
@@ -835,14 +848,13 @@ def load_config():
             "link_code": a.get("link_code", top_code) or "",
             "enabled": a.get("enabled", True),
             "fullscreen": bool(a.get("fullscreen", False)),
-            "fps_cap": clean_fps(a.get("fps_cap")),
         })
     if locked:  # keep the original before a save drops those accounts
         backup = CONFIG_PATH.with_name("config.undecryptable.json")
         if not backup.exists():
             backup.write_bytes(CONFIG_PATH.read_bytes())
     result = {
-        "settings": {**DEFAULT_SETTINGS, **cfg.get("settings", {})},
+        "settings": fix_settings({**DEFAULT_SETTINGS, **cfg.get("settings", {})}),
         # always keep the built-in patterns; anything extra in config.json is added on top
         "disconnect_patterns": DEFAULT_PATTERNS + [
             p for p in cfg.get("disconnect_patterns", [])
@@ -2394,6 +2406,7 @@ class Engine(threading.Thread):
 
         self.status(acc["id"], "Launching...", pid=None)
         self.log("Launching...", acc["name"], "info")
+        started = time.time()
         self.close_duplicates(acc, st)
         try:
             ticket = get_auth_ticket(acc["cookie"])
@@ -2406,7 +2419,6 @@ class Engine(threading.Thread):
                      "were open), so this launch will probably fail. Close EVERY Roblox window "
                      "once to reset it.", acc["name"])
         before = roblox_pids()
-        apply_fps_cap(acc.get("fps_cap"), [a.get("fps_cap") for a in self.app.snapshot_accounts()])
         os.startfile(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")))
         if acc.get("fullscreen") and st["uid"]:
             fullscreen_when_ready(st["uid"])
@@ -2448,7 +2460,8 @@ class Engine(threading.Thread):
         where = f"{game} (private server)" if acc.get("link_code") else game
         self.status(acc["id"], "Running" if st["log_path"] else "Running (crash detection only)", pid=st["pid"])
         self.log(f"Joined {where} · PID {st['pid']}", acc["name"], "success")
-        self.wait(s["seconds_between_launches"])
+        # the gap runs from this launch's start, so it's the real time between launches
+        self.wait(max(0, s["seconds_between_launches"] - (time.time() - started)))
 
 
 # ===================================================================== presence
@@ -2674,143 +2687,38 @@ def fullscreen_when_ready(uid, timeout=180):
     threading.Thread(target=run, daemon=True).start()
 
 
-# ------------------------------------------------------------------ FPS cap
-# Roblox has no per-window FPS option: every client reads the same settings files
-# when it starts. Launches happen one at a time, so each account's cap is written just
-# before its launch and the client picks it up.
+# ------------------------------------------------- FPS cap (removed) cleanup
+# Older versions capped FPS per account by writing Roblox's settings. That's gone; this
+# undoes what they left behind: the (ignored) fast flag, and the user's own
+# "Maximum Frame Rate" if it was remembered.
 ROBLOX_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox"
-FPS_STATE = DATA_DIR / "fps_state.json"
-FPS_FLAG = "DFIntTaskSchedulerTargetFps"
-FPS_XML_RE = re.compile(r'(<int name="FramerateCap">)(-?\d+)(</int>)')
-_fps_lock = threading.Lock()
+OLD_FPS_STATE = DATA_DIR / "fps_state.json"
 
 
-def clean_fps(v):
-    """A cap of 1..1000 FPS, or None for no cap (Roblox's own setting)."""
-    try:
-        v = int(str(v).strip())
-    except (TypeError, ValueError):
-        return None
-    return v if 1 <= v <= 1000 else None
-
-
-def _set_fps_flag(cap):
-    for ver in ROBLOX_DIR.glob("Versions/*/"):
-        if not (ver / "RobloxPlayerBeta.exe").exists():
-            continue
-        f = ver / "ClientSettings" / "ClientAppSettings.json"
+def undo_fps_cap():
+    for f in ROBLOX_DIR.glob("Versions/*/ClientSettings/ClientAppSettings.json"):
         try:
-            data = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
-            if not isinstance(data, dict):
-                data = {}
+            data = json.loads(f.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.pop("DFIntTaskSchedulerTargetFps", None) is not None:
+                f.write_text(json.dumps(data, indent=2), encoding="utf-8")
         except (OSError, ValueError):
-            data = {}
-        if cap:
-            data[FPS_FLAG] = cap
-        elif FPS_FLAG in data:
-            del data[FPS_FLAG]
-        else:
-            continue
-        try:
-            f.parent.mkdir(exist_ok=True)
-            f.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        except OSError:
             pass
-
-
-FPS_DEFAULT = -1  # Roblox's own default for "Maximum Frame Rate"
-
-
-def _set_fps_setting(cap, all_caps=()):
-    """Roblox's in-game "Maximum Frame Rate". Remembers the user's own value and puts it
-    back for accounts with no cap.
-
-    Running Roblox windows save this shared setting too, so a capped window can write its
-    cap back after we restored the user's value. A value that equals any account's cap is
-    therefore never taken as the user's own; if their own value isn't known, accounts with
-    no cap get Roblox's default."""
-    f = ROBLOX_DIR / "GlobalBasicSettings_13.xml"
+    if not OLD_FPS_STATE.exists():
+        return
     try:
-        text = f.read_text(encoding="utf-8")
-        state = json.loads(FPS_STATE.read_text(encoding="utf-8")) if FPS_STATE.exists() else {}
-    except (OSError, ValueError):
-        return
-    m = FPS_XML_RE.search(text)
-    if not m:
-        return
-    cur = int(m.group(2))
-    caps = {c for c in map(clean_fps, all_caps) if c} | ({cap} if cap else set())
-    if cur != state.get("written") and cur not in caps:
-        state["original"] = cur  # not ours and not any account's cap: the user's own value
-    new = cap if cap else state.get("original", FPS_DEFAULT)
-    if not cap and new in caps:  # remembered wrongly by an older version
-        new = state["original"] = FPS_DEFAULT
-    state["written"] = new
-    if new != cur:
-        try:
-            f.write_text(FPS_XML_RE.sub(lambda x: f"{x.group(1)}{new}{x.group(3)}", text, 1),
+        original = json.loads(OLD_FPS_STATE.read_text(encoding="utf-8")).get("original")
+        if isinstance(original, int):
+            f = ROBLOX_DIR / "GlobalBasicSettings_13.xml"
+            text = f.read_text(encoding="utf-8")
+            f.write_text(re.sub(r'(<int name="FramerateCap">)-?\d+(</int>)',
+                                lambda m: f"{m.group(1)}{original}{m.group(2)}", text, count=1),
                          encoding="utf-8")
-        except OSError:
-            return new
-    try:
-        FPS_STATE.parent.mkdir(parents=True, exist_ok=True)
-        FPS_STATE.write_text(json.dumps(state), encoding="utf-8")
-    except OSError:
+        OLD_FPS_STATE.unlink()
+    except (OSError, ValueError):
         pass
-    return new
 
 
-# A new Roblox window reads "Maximum Frame Rate" seconds after it starts, once its game
-# has loaded, not right away. If the next account's launch changes the setting before
-# then, the window gets the wrong cap (each one ends up with the cap meant for the next).
-# So a different cap is only written once the last launched window is in its game.
-_fps_last = {"cap": None, "at": 0.0, "before": set()}
-FPS_READY_RE = re.compile(r"client ready|stage:UGCGame|stage:(?:Initialized)?LuaApp")
-FPS_SETTLE_SEC = 8    # after the window is ready, before the setting may change
-FPS_WAIT_MAX_SEC = 45
-
-
-def _wait_until_cap_read():
-    """Block until the window from the last launch has had time to read its cap."""
-    start = _fps_last["at"]
-    if not start:
-        return
-    ready_at = None
-    while time.time() - start < FPS_WAIT_MAX_SEC:
-        new = [p for p in _roblox_procs()
-               if p["pid"] not in _fps_last["before"] and p["started"] >= start - 2]
-        if not new and time.time() - start > 15:
-            return  # no window came from that launch (handed off or failed)
-        for p in new:
-            path = find_log_for_pid(p["pid"])
-            try:
-                text = open(path, encoding="utf-8", errors="ignore").read() if path else ""
-            except OSError:
-                text = ""
-            if FPS_READY_RE.search(text):
-                ready_at = ready_at or time.time()
-        if ready_at and time.time() - ready_at >= FPS_SETTLE_SEC:
-            return
-        time.sleep(0.5)
-
-
-def apply_fps_cap(cap, all_caps=()):
-    """Set (or clear) the FPS cap the next Roblox client will start with.
-    all_caps: every account's cap, so none of them is mistaken for the user's own setting.
-    Call it right before launching: it notes the launch, so the next call with a different
-    cap waits until this window has picked up its own."""
-    cap = clean_fps(cap)
-    with _fps_lock:
-        if _fps_last["at"] and cap != _fps_last["cap"]:
-            _wait_until_cap_read()
-        _set_fps_flag(cap)
-        _set_fps_setting(cap, all_caps)
-        _fps_last["cap"] = cap
-        _fps_last["before"] = {p["pid"] for p in _roblox_procs()}
-        _fps_last["at"] = time.time()
-
-
-def quick_launch(acc, all_caps=()):
+def quick_launch(acc):
     """Launch this account into its game, nothing else (used by Launch Selected when
     auto-rejoin is off). First closes any Roblox window already logged into it: two
     windows on one account keep kicking each other."""
@@ -2823,7 +2731,6 @@ def quick_launch(acc, all_caps=()):
     if old:
         time.sleep(2)
     ticket = get_auth_ticket(acc["cookie"])
-    apply_fps_cap(acc.get("fps_cap"), all_caps)
     os.startfile(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")))
     if acc.get("fullscreen"):
         fullscreen_when_ready(uid)
@@ -2926,19 +2833,11 @@ class AccountDialog(tk.Toplevel):
         ttk.Checkbutton(opts, text="Launch Maximized (fills the screen)", variable=self.fullscreen).pack(
             side="left", padx=(px(18), 0))
 
-        fps = ttk.Frame(body)
-        fps.grid(row=4, column=1, columnspan=2, sticky="w", padx=(px(8), px(0)), pady=(px(6), px(0)))
-        ttk.Label(fps, text="FPS Cap").pack(side="left")
-        self.fps = ttk.Spinbox(fps, from_=0, to=1000, increment=5, width=6)
-        self.fps.pack(side="left", padx=(px(6), px(6)))
-        self.fps.set(acc.get("fps_cap") or "")
-        ttk.Label(fps, text="blank = no cap (Roblox's own setting)", foreground=FG_DIM).pack(side="left")
-
         self.game = GameFrame(body, acc.get("place_id"), acc.get("link_code", ""))
-        self.game.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(px(10), px(0)))
+        self.game.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(px(10), px(0)))
 
         btns = ttk.Frame(body)
-        btns.grid(row=6, column=0, columnspan=3, sticky="e", pady=(px(12), px(0)))
+        btns.grid(row=5, column=0, columnspan=3, sticky="e", pady=(px(12), px(0)))
         ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right")
         ttk.Button(btns, text="Save", command=self.save).pack(side="right", padx=px(6))
         self.bind("<Escape>", lambda e: self.destroy())
@@ -2965,12 +2864,6 @@ class AccountDialog(tk.Toplevel):
         if not cookie:
             messagebox.showerror("Missing cookie", "Paste the account's .ROBLOSECURITY cookie.", parent=self)
             return
-        fps_text = self.fps.get().strip()
-        fps_cap = clean_fps(fps_text)
-        if fps_text not in ("", "0") and not fps_cap:
-            messagebox.showerror("FPS cap", "Enter a number from 1 to 1000, or leave it blank for no cap.",
-                                 parent=self)
-            return
         try:
             place, code = self.game.resolve(cookie)
         except Exception as e:
@@ -2985,7 +2878,7 @@ class AccountDialog(tk.Toplevel):
             name = self.old_name or "account"
         self.result = {"name": name, "cookie": cookie, "place_id": place,
                        "link_code": code, "enabled": self.enabled.get(),
-                       "fullscreen": self.fullscreen.get(), "fps_cap": fps_cap}
+                       "fullscreen": self.fullscreen.get()}
         self.destroy()
 
 
@@ -4322,8 +4215,9 @@ class App(tk.Tk):
 
         row(0, "⏱  Check Every (seconds)", "How often auto-rejoin checks each window.",
             self.interval, 5, 300, self.save_interval)
-        row(1, "🚀  Launch Gap (seconds)", "Wait between launching one account and the next.",
-            self.delay, 1, 120, self.save_delay)
+        row(1, "🚀  Launch Gap (seconds)", f"Time from one account's launch to the next "
+                                          f"({MIN_LAUNCH_GAP} minimum).",
+            self.delay, MIN_LAUNCH_GAP, 120, self.save_delay)
 
         bub = tk.Label(body, text="  ✨ Bubbly Look", font=(FONT, 9), bg=BG, fg=FG, compound="left",
                        image=self.box_on if self.bubbly_var.get() else self.box_off, cursor="hand2")
@@ -4406,7 +4300,7 @@ class App(tk.Tk):
 
     def save_delay(self):
         try:
-            v = max(1, min(120, int(self.delay.get())))
+            v = max(MIN_LAUNCH_GAP, min(120, int(self.delay.get())))
         except (tk.TclError, ValueError):
             return
         with self.lock:
@@ -4574,7 +4468,6 @@ class App(tk.Tk):
             return
         with self.lock:
             accs = [dict(self.find(i)) for i in sel]
-            all_caps = [a.get("fps_cap") for a in self.cfg["accounts"]]
         gap = self.get_settings()["seconds_between_launches"]
         self.write_log(f"Launching {len(accs)} selected account(s).")
 
@@ -4584,12 +4477,13 @@ class App(tk.Tk):
             for n, acc in enumerate(accs):
                 if stop.is_set():
                     return
+                started = time.time()
                 try:
-                    quick_launch(acc, all_caps)
+                    quick_launch(acc)
                     self.post("log", "Launched.", acc["name"])
                 except Exception as e:
                     self.post("log", f"Couldn't launch: {e}", acc["name"])
-                if n < len(accs) - 1 and stop.wait(max(gap, 5)):  # give each client time to start
+                if n < len(accs) - 1 and stop.wait(max(0, gap - (time.time() - started))):
                     return
 
         self.oneshot = threading.Thread(target=worker, daemon=True)
@@ -4889,6 +4783,10 @@ if __name__ == "__main__":
         migrate_data()
     except Exception:
         pass  # worst case it starts fresh; the old files are still where they were
+    try:
+        undo_fps_cap()
+    except Exception:
+        pass
     app = App()
     if "--minimized" in sys.argv:  # started with Windows
         app.iconify()
