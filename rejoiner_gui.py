@@ -53,7 +53,7 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.1.0"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
 FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -1661,7 +1661,8 @@ WEB_PAGE = """<!DOCTYPE html>
   .acc .n.off { color:var(--faint); }
   .acc .rt { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
   .acc .meta { color:var(--dim); font-size:12px; margin:2px 0 0 18px; }
-  .acc .st { font-size:12.5px; margin:1px 0 0 18px; }
+  .acc .meta.good { color:var(--good); } .acc .meta.warn { color:var(--warn); }
+  .acc .meta.bad { color:var(--bad); }
   .dot { width:10px; height:10px; border-radius:50%; flex:none; background:#4a4a55; }
   .dot.game { background:#22c55e; } .dot.online { background:#3b82f6; }
   .good { color:var(--good); } .warn { color:var(--warn); } .bad { color:var(--bad); } .idle { color:var(--dim); }
@@ -1849,8 +1850,7 @@ function renderAccounts(d) {
     <div class="acc${control ? ' can' : ''}${control && a.id === openAcc ? ' open' : ''}" data-id="${esc(a.id)}">
       <div class="top"><span class="dot ${a.presence}"></span>
       <span class="n ${a.enabled ? '' : 'off'}">${esc(a.name)}</span><span class="rt">${esc(a.runtime)}</span></div>
-      <div class="meta">${esc(a.game)}${a.server ? ' · ' + esc(a.server) : ''}${a.pid ? ' · PID ' + a.pid : ''}</div>
-      <div class="st ${a.tag}">${esc(a.icon)}  ${esc(a.status)}</div>` +
+      <div class="meta ${a.tag}">${esc(a.game)}${a.pid ? ' · PID ' + a.pid : ''}</div>` +
       (control && a.id === openAcc ? `<div class="acts">
         <button class="btn" data-cmd="rejoin"${a.enabled ? '' : ' disabled'}>↻ Rejoin</button>
         <button class="btn" data-cmd="toggle">${a.enabled ? '⏸ Disable' : '▶ Enable'}</button>
@@ -1978,8 +1978,7 @@ class WebView:
             status = app.row_status(a)
             accounts.append({
                 "id": a["id"], "name": app.shown_name(a["name"]), "enabled": a["enabled"],
-                "game": str(app.game_label(a)), "server": app.server_label(a),
-                "status": status, "icon": app.STATUS_ICON[status_tag(status)], "tag": status_tag(status),
+                "game": app.game_server_label(a), "tag": status_tag(status),
                 "runtime": app.runtime_text(a["id"]), "pid": app.shown_pid(a["id"]) or None,
                 "presence": app.presence.get(a["id"], "offline")})
         summary, per_account = app.stats_summary()
@@ -3433,12 +3432,15 @@ class App(tk.Tk):
         self.tree.heading("#0", text="Online", anchor="w")
         self.tree.column("#0", width=px(70), minwidth=px(70), stretch=False)
         for c, text, w, anchor in [("on", "", 40, "center"), ("name", "Username", 160, "w"),
-                                   ("game", "Game", 210, "w"), ("server", "Server", 120, "w"),
+                                   ("game", "Game", 330, "w"), ("server", "Server", 120, "w"),
                                    ("status", "Status", 300, "w"),
                                    ("runtime", "Runtime", 90, "center"),
                                    ("pid", "PID", 70, "center")]:
             self.tree.heading(c, text=text, anchor=anchor)
-            self.tree.column(c, width=px(w), anchor=anchor, stretch=(c in ("game", "status")))
+            self.tree.column(c, width=px(w), anchor=anchor, stretch=(c == "game"))
+        # Server is shown inside the Game column; Status is kept in the data (the row
+        # colour still follows it) but not shown
+        self.tree.configure(displaycolumns=[c for c in cols if c not in ("server", "status")])
         self.tree.tag_configure("alt", background=ROW_ALT)
         for tag, color in [("good", GREEN), ("warn", YELLOW), ("bad", PINK), ("idle", FG_DIM)]:
             self.tree.tag_configure(tag, foreground=color)
@@ -3919,7 +3921,12 @@ class App(tk.Tk):
     def server_label(a):
         if not a.get("place_id"):
             return ""
-        return "Private" if a.get("link_code") else "Public"
+        return "Private Server" if a.get("link_code") else "Public Server"
+
+    def game_server_label(self, a):
+        """Game name with its server kind: "Bee Swarm Simulator (Private Server)"."""
+        server = self.server_label(a)
+        return f"{self.game_label(a)} ({server})" if server else str(self.game_label(a))
 
     def fetch_game_names(self):
         """Look up names for games not seen before, in the background (once each)."""
@@ -4035,7 +4042,7 @@ class App(tk.Tk):
 
     def row_values(self, a):
         status = self.row_status(a)
-        return ("✓" if a["enabled"] else "", self.shown_name(a["name"]), self.game_label(a), self.server_label(a),
+        return ("✓" if a["enabled"] else "", self.shown_name(a["name"]), self.game_server_label(a), self.server_label(a),
                 f"{self.STATUS_ICON[status_tag(status)]}  {status}",
                 self.runtime_text(a["id"]), self.shown_pid(a["id"]) or "")
 
