@@ -2687,37 +2687,6 @@ def fullscreen_when_ready(uid, timeout=180):
     threading.Thread(target=run, daemon=True).start()
 
 
-# ------------------------------------------------- FPS cap (removed) cleanup
-# Older versions capped FPS per account by writing Roblox's settings. That's gone; this
-# undoes what they left behind: the (ignored) fast flag, and the user's own
-# "Maximum Frame Rate" if it was remembered.
-ROBLOX_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox"
-OLD_FPS_STATE = DATA_DIR / "fps_state.json"
-
-
-def undo_fps_cap():
-    for f in ROBLOX_DIR.glob("Versions/*/ClientSettings/ClientAppSettings.json"):
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.pop("DFIntTaskSchedulerTargetFps", None) is not None:
-                f.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        except (OSError, ValueError):
-            pass
-    if not OLD_FPS_STATE.exists():
-        return
-    try:
-        original = json.loads(OLD_FPS_STATE.read_text(encoding="utf-8")).get("original")
-        if isinstance(original, int):
-            f = ROBLOX_DIR / "GlobalBasicSettings_13.xml"
-            text = f.read_text(encoding="utf-8")
-            f.write_text(re.sub(r'(<int name="FramerateCap">)-?\d+(</int>)',
-                                lambda m: f"{m.group(1)}{original}{m.group(2)}", text, count=1),
-                         encoding="utf-8")
-        OLD_FPS_STATE.unlink()
-    except (OSError, ValueError):
-        pass
-
-
 def quick_launch(acc):
     """Launch this account into its game, nothing else (used by Launch Selected when
     auto-rejoin is off). First closes any Roblox window already logged into it: two
@@ -4783,10 +4752,6 @@ if __name__ == "__main__":
         migrate_data()
     except Exception:
         pass  # worst case it starts fresh; the old files are still where they were
-    try:
-        undo_fps_cap()
-    except Exception:
-        pass
     app = App()
     if "--minimized" in sys.argv:  # started with Windows
         app.iconify()
