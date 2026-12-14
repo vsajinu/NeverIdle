@@ -2241,11 +2241,92 @@ class Engine(threading.Thread):
         if closed:
             self.wait(2)
 
+    def find_account_window(self, acc, st):
+        """A running Roblox window logged into this account that no other account is
+        tracking, or None. Prefers one with a game window over a bare process."""
+        uid = self.account_uid(acc, st)
+        if not uid:
+            return None
+        taken = {s["pid"] for s in self.state.values() if s is not st and s["pid"]}
+        procs = [p for p in _roblox_procs() if not _idle_tray(p) and p["pid"] not in taken]
+        procs.sort(key=lambda p: not p["game"])
+        for p in procs:
+            if is_alive(p["pid"]) and window_userid(p["pid"]) == uid:
+                return p["pid"]
+        return None
+
+    STUB_GRACE_SEC = 20  # a new process with no game window this long is taken as the game
+
+    def pick_launched(self, acc, st, before, deadline):
+        """The process that ended up running this launch's game, or None.
+
+        Roblox often hands the launch to its tray process: the process we started is a
+        stub that hands off and exits, sometimes only after several seconds. So take the
+        new process that opens a game window (and, once its log says who it is, is logged
+        into this account). A new process without a game window is only accepted if it is
+        still the only one after STUB_GRACE_SEC (e.g. the window class couldn't be read)."""
+        uid = st.get("uid")
+        first_seen = {}  # pid -> when it showed up
+        while time.time() < deadline and not self.stop_evt.is_set():
+            now = time.time()
+            procs = [p for p in _roblox_procs()
+                     if not _idle_tray(p) and p["pid"] not in before and is_alive(p["pid"])]
+            for p in procs:
+                first_seen.setdefault(p["pid"], now)
+            games = []
+            for p in procs:
+                if not p["game"]:
+                    continue
+                who = window_userid(p["pid"]) if uid else None
+                if who is not None and who != uid:
+                    continue  # another account's window
+                games.append((who != uid, p["pid"]))  # logged-in-as-us first
+            if games:
+                pid = min(games)[1]
+                if self.wait(1):
+                    return None
+                if is_alive(pid):
+                    return pid
+                continue
+            settled = [p["pid"] for p in procs if now - first_seen[p["pid"]] >= self.STUB_GRACE_SEC
+                       and (not uid or window_userid(p["pid"]) in (None, uid))]
+            if settled:
+                return min(settled)
+            if self.wait(1):
+                return None
+        return None
+
+    def launch_log_start(self, st):
+        """Where in the window's log this launch begins. A tray process that was handed
+        the game has an older session (home-page stages, maybe a disconnect) earlier in
+        its log; reading that would make check() close a fine window. So start at this
+        account's last login line. A fresh process: from the start."""
+        if not st["log_path"] or not st.get("uid"):
+            return 0
+        try:
+            raw = Path(st["log_path"]).read_bytes()
+        except OSError:
+            return 0
+        found = list(re.finditer(rb"\buserid:%d\b" % st["uid"], raw, re.IGNORECASE))
+        return found[-1].start() if found else 0
+
+    def managed_uids(self):
+        """Roblox user IDs of the enabled accounts in this app (the only windows it may close)."""
+        uids = set()
+        for acc in self.app.snapshot_accounts():
+            if acc["enabled"]:
+                uid = self.account_uid(acc, self.st(acc["id"]))
+                if uid:
+                    uids.add(uid)
+        return uids
+
     def close_dead_windows(self):
         """Close Roblox windows this app isn't watching that are stuck on a
-        'Disconnected' / error screen (e.g. left over from an earlier run, an account
-        that was removed, or a window whose rejoin opened a new one)."""
+        'Disconnected' / error screen (e.g. left over from an earlier run, or a window
+        whose rejoin opened a new one). Only windows logged into an enabled account in
+        this app: your own play, disabled accounts and other accounts are left alone."""
         tracked = {s["pid"] for s in self.state.values() if s["pid"]}
+        managed = self.managed_uids()
         patterns = self.app.patterns()
         pids = roblox_pids()
         for pid in list(self.others):
@@ -2257,7 +2338,7 @@ class Engine(threading.Thread):
                 path = find_log_for_pid(pid)
                 if not path:
                     continue
-                info = self.others[pid] = {"path": path, "pos": 0, "dc": -1, "join": -1}
+                info = self.others[pid] = {"path": path, "pos": 0, "dc": -1, "join": -1, "uid": None}
             try:
                 with open(info["path"], "rb") as f:
                     f.seek(info["pos"])
@@ -2266,13 +2347,16 @@ class Engine(threading.Thread):
                 continue
             base, info["pos"] = info["pos"], info["pos"] + len(chunk)
             text = chunk.decode("utf-8", "ignore")
+            uid = last_userid(text)
+            if uid:
+                info["uid"] = uid  # latest login (a tray process can switch account)
             for m in IN_GAME_RE.finditer(text):
                 info["join"] = base + m.start()
             for p in patterns:
                 for m in p.finditer(text):
                     info["dc"] = max(info["dc"], base + m.start())
             # it disconnected after the last time it joined a game -> dead window
-            if info["dc"] > info["join"]:
+            if info["dc"] > info["join"] and info["uid"] in managed:
                 kill(pid)
                 self.others.pop(pid, None)
                 self.log(f"Closed a disconnected Roblox window (PID {pid}).", level="warning")
@@ -2347,6 +2431,7 @@ class Engine(threading.Thread):
                      level="warning")
 
         # which account is each window logged in as?
+        managed = self.managed_uids()
         windows = {}  # user id -> (pid, log path, log text, log size in bytes)
         for pid in pids:
             path = find_log_for_pid(pid)
@@ -2359,8 +2444,8 @@ class Engine(threading.Thread):
             text = raw.decode("utf-8", "ignore")
             uid = last_userid(text)
             if uid:
-                if uid in windows:  # two windows on one account: keep one, close the other
-                    kill(windows[uid][0])
+                if uid in windows and uid in managed:  # two windows on one of our accounts:
+                    kill(windows[uid][0])                # keep one, close the other
                 windows[uid] = (pid, path, text, len(raw))
         patterns = self.app.patterns()
 
@@ -2417,6 +2502,15 @@ class Engine(threading.Thread):
             return
 
         if not is_alive(st["pid"]):
+            # Roblox often hands a launch to another process (its tray process), and the
+            # one we picked was only the hand-off stub. If the account's game is running
+            # in another window, follow that one instead of killing it as a "duplicate".
+            moved = self.find_account_window(acc, st) if st["pid"] else None
+            if moved:
+                st.update(pid=moved, log_path=find_log_for_pid(moved), hung=0)
+                st["log_pos"] = self.launch_log_start(st)
+                self.status(acc["id"], "Running", pid=moved)
+                return
             self.launch(acc, st, "Window closed or crashed" if st["pid"] else None)
             return
 
@@ -2546,20 +2640,7 @@ class Engine(threading.Thread):
         # Roblox often hands the launch to its tray process: the process we started exits
         # straight away and the game shows up in the tray process instead. So only accept
         # a process that's still alive a few seconds later.
-        deadline = time.time() + s["launch_timeout_sec"]
-        ignore = set()
-        while time.time() < deadline and not self.stop_evt.is_set():
-            new = [p for p in roblox_pids() - before - ignore if is_alive(p)]
-            if new:
-                cand = min(new)
-                if self.wait(3):
-                    break
-                if is_alive(cand):
-                    st["pid"] = cand
-                    break
-                ignore.add(cand)  # just the hand-off stub
-                continue
-            self.wait(1)
+        st["pid"] = self.pick_launched(acc, st, before, time.time() + s["launch_timeout_sec"])
 
         if not st["pid"]:
             if not self.stop_evt.is_set():
@@ -2590,6 +2671,7 @@ class Engine(threading.Thread):
             st["log_path"] = find_log_for_pid(st["pid"])
             if not st["log_path"]:
                 self.wait(1)
+        st["log_pos"] = self.launch_log_start(st)
 
         st["fails"] = 0
         if st["down"]:
@@ -4589,6 +4671,11 @@ class App(tk.Tk):
         procs = _roblox_procs() if procs is None else procs
         if self.engine:
             self.stop()
+        batch = getattr(self, "oneshot", None)
+        batch_running = bool(batch and batch.is_alive())
+        if batch_running:  # Launch Selected still working through its list: stop it
+            self.oneshot_stop.set()
+            self.write_log("Cancelled the remaining launches.", level="warning")
         for p in procs:
             if p["tray"]:
                 try:
@@ -4597,6 +4684,39 @@ class App(tk.Tk):
                     pass
             kill(p["pid"])
         self.write_log(f"Killed all Roblox instances ({len(procs)} process(es)).")
+        if batch_running:
+            # a launch already handed to Roblox can still open its window a few seconds
+            # from now: close windows that open after this point logged into one of that
+            # batch's accounts (anything else, e.g. Roblox you open yourself, stays)
+            since, ids = time.time() - 1, {pp["pid"] for pp in procs}
+            batch_accs = list(getattr(self, "oneshot_accounts", []))
+
+            def sweep():
+                uids = set()
+                for acc in batch_accs:
+                    try:
+                        uids.add(int(get_user(acc["cookie"])["id"]))
+                    except Exception:
+                        pass
+                if not uids:
+                    return
+                batch.join(timeout=30)
+                deadline = time.time() + 20
+                while time.time() < deadline:
+                    time.sleep(2)
+                    for p in _roblox_procs():
+                        if p["pid"] in ids or p["started"] < since or _idle_tray(p):
+                            continue
+                        who = window_userid(p["pid"])
+                        if who is None:
+                            continue  # hasn't logged who it is yet: look again next round
+                        ids.add(p["pid"])
+                        if who in uids:
+                            kill(p["pid"])
+                            self.post("log", f"Closed a window from the cancelled launches "
+                                             f"(PID {p['pid']}).", None, "warning")
+
+            threading.Thread(target=sweep, daemon=True).start()
 
     def stop(self):
         if self.engine:
@@ -4647,6 +4767,7 @@ class App(tk.Tk):
         self.write_log(f"Launching {len(accs)} selected account(s).")
 
         stop = self.oneshot_stop = threading.Event()
+        self.oneshot_accounts = accs
 
         def worker():
             for n, acc in enumerate(accs):
