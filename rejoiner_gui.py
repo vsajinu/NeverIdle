@@ -602,6 +602,10 @@ def apply_theme(root):
                 bordercolor=FIELD, lightcolor=FIELD, darkcolor=FIELD, rowheight=px(32),
                 font=(FONT, 11))
     s.map("Treeview", background=[("selected", SELECT)])
+    # the accounts list and its Online column: no frame element (it insets the content
+    # 2px), so the two sit flush and their header bars join into one
+    s.layout("Flush.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+    s.map("Flush.Treeview", background=[("selected", SELECT)])
     # no expand-arrow space in the first column: it only holds the presence dot
     s.layout("Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
         ("Treeitem.image", {"side": "left", "sticky": ""}),
@@ -1650,20 +1654,26 @@ WEB_PAGE = """<!DOCTYPE html>
   .card { background:var(--card); border:1px solid var(--edge); padding:10px 12px;
           display:flex; flex-direction:column; min-height:0; }
   .title { display:flex; align-items:center; gap:8px; font-size:11px; font-weight:700; letter-spacing:.06em;
-           color:var(--accent); margin-bottom:6px; flex:none; }
+           color:var(--faint); margin-bottom:6px; flex:none; }
   .title .sub { color:var(--faint); font-weight:400; letter-spacing:0; }
   .scroll { overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; min-height:0; }
-  #accCard { flex:0 1 auto; max-height:46%; }
-  .acc { padding:8px 4px; border-top:1px solid var(--row); }
+  /* accounts: like the desktop list, a white header bar edge to edge, no title */
+  #accCard { flex:0 1 auto; max-height:46%; padding:0; }
+  .thead, .acc .top { display:flex; align-items:center; gap:10px; }
+  .thead { background:#fff; color:#000; font-size:13px; padding:7px 12px; flex:none; }
+  .thead .n, .acc .n { flex:1; min-width:0; }
+  .thead .rt, .acc .rt { width:60px; text-align:right; }
+  .thead .on, .acc .on { width:48px; display:flex; justify-content:center; }
+  .acc { padding:8px 12px; border-top:1px solid var(--row); }
   .acc:first-child { border-top:0; }
-  .acc .top { display:flex; align-items:center; gap:8px; }
-  .acc .n { font-weight:600; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .acc .n { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .acc .n.off { color:var(--faint); }
+  .acc .ck { color:var(--dim); font-weight:400; margin-left:8px; }
   .acc .rt { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
-  .acc .meta { color:var(--dim); font-size:12px; margin:2px 0 0 18px; }
+  .acc .meta { color:var(--dim); font-size:12px; margin:2px 0 0; }
   .acc .meta.good { color:var(--good); } .acc .meta.warn { color:var(--warn); }
   .acc .meta.bad { color:var(--bad); }
-  .dot { width:10px; height:10px; border-radius:50%; flex:none; background:#4a4a55; }
+  .dot { width:10px; height:10px; border-radius:50%; flex:none; background:transparent; }
   .dot.game { background:#22c55e; } .dot.online { background:#3b82f6; }
   .good { color:var(--good); } .warn { color:var(--warn); } .bad { color:var(--bad); } .idle { color:var(--dim); }
   #logCard { flex:1 1 0; }
@@ -1713,7 +1723,7 @@ WEB_PAGE = """<!DOCTYPE html>
   .btn.danger { color:var(--bad); }
   .acc.can { cursor:pointer; }
   .acc.open { background:var(--row); }
-  .acts { display:flex; gap:6px; margin:8px 0 2px 18px; }
+  .acts { display:flex; gap:6px; margin:8px 0 2px; }
   .acts .btn { padding:7px 4px; font-size:13px; }
   #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%);
            background:var(--select); color:#fff; font-weight:700; padding:7px 14px;
@@ -1731,7 +1741,7 @@ WEB_PAGE = """<!DOCTYPE html>
     <button class="btn danger" id="clall">✕ Close All</button>
   </div>
   <div class="card" id="accCard">
-    <div class="title">✦ ACCOUNTS <span class="sub" id="cnt"></span></div>
+    <div class="thead"><span class="n">Username · Game</span><span class="rt">Runtime</span><span class="on">Online</span></div>
     <div class="scroll" id="accs"><div class="empty">Loading…</div></div>
   </div>
   <div class="card" id="logCard">
@@ -1844,12 +1854,10 @@ let control = false, running = false, openAcc = null, accounts = [];
 function renderAccounts(d) {
   accounts = d.accounts;
   if (!accounts.some(a => a.id === openAcc)) openAcc = null;
-  const inGame = d.accounts.filter(a => a.presence === 'game').length;
-  $('cnt').textContent = `${inGame}/${d.accounts.length} in game` + (control ? ' · tap one for actions' : '');
   $('accs').innerHTML = d.accounts.length ? d.accounts.map(a => `
     <div class="acc${control ? ' can' : ''}${control && a.id === openAcc ? ' open' : ''}" data-id="${esc(a.id)}">
-      <div class="top"><span class="dot ${a.presence}"></span>
-      <span class="n ${a.enabled ? '' : 'off'}">${esc(a.name)}</span><span class="rt">${esc(a.runtime)}</span></div>
+      <div class="top"><span class="n ${a.enabled ? '' : 'off'}">${esc(a.name)}${a.enabled ? '<span class="ck">✓</span>' : ''}</span>
+      <span class="rt">${esc(a.runtime)}</span><span class="on"><span class="dot ${a.presence}"></span></span></div>
       <div class="meta ${a.tag}">${esc(a.game)}${a.pid ? ' · PID ' + a.pid : ''}</div>` +
       (control && a.id === openAcc ? `<div class="acts">
         <button class="btn" data-cmd="rejoin"${a.enabled ? '' : ' disabled'}>↻ Rejoin</button>
@@ -3413,24 +3421,10 @@ class App(tk.Tk):
         cols = ("on", "name", "game", "server", "status", "runtime", "pid")
         card_outer, card = make_card(self)
         card_outer.pack(fill="both", expand=True, padx=px(14), pady=px(8))
-        title_row = tk.Frame(card, bg=CARD)
-        title_row.pack(fill="x", padx=px(12), pady=(px(8), px(0)))
-        tk.Label(title_row, text="✦ ACCOUNTS", bg=CARD, fg=ACCENT_HOVER,
-                 font=(FONT, 9, "bold")).pack(side="left")
-        tk.Label(title_row, text="drag to reorder  ·  Ctrl+↑/↓  ·  top launches first", bg=CARD,
-                 fg="#8a8a8a", font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
-        # legend for the presence dots (right side)
-        for state, label in reversed([("game", "in game"), ("online", "online")]):
-            tk.Label(title_row, text=label, bg=CARD, fg=FG_DIM,
-                     font=(FONT, 8)).pack(side="right", padx=(px(0), px(8)))
-            tk.Label(title_row, text="●", bg=CARD, fg=self.PRESENCE_COLORS[state],
-                     font=(FONT, 9)).pack(side="right")
         frame = tk.Frame(card, bg=CARD)
-        frame.pack(fill="both", expand=True, padx=px(4), pady=(px(0), px(6)))
-        self.tree = ttk.Treeview(frame, columns=cols, show="tree headings", selectmode="extended",
-                                 cursor="hand2")  # rows can be grabbed and dragged
-        self.tree.heading("#0", text="Online", anchor="w")
-        self.tree.column("#0", width=px(70), minwidth=px(70), stretch=False)
+        frame.pack(fill="both", expand=True)  # header bar runs edge to edge of the card
+        self.tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="extended",
+                                 cursor="hand2", style="Flush.Treeview")  # rows can be grabbed and dragged
         for c, text, w, anchor in [("on", "", 40, "center"), ("name", "Username", 160, "w"),
                                    ("game", "Game", 330, "w"), ("server", "Server", 120, "w"),
                                    ("status", "Status", 300, "w"),
@@ -3438,16 +3432,53 @@ class App(tk.Tk):
                                    ("pid", "PID", 70, "center")]:
             self.tree.heading(c, text=text, anchor=anchor)
             self.tree.column(c, width=px(w), anchor=anchor, stretch=(c == "game"))
-        # Server is shown inside the Game column; Status is kept in the data (the row
-        # colour still follows it) but not shown
-        self.tree.configure(displaycolumns=[c for c in cols if c not in ("server", "status")])
+        # Username first, then the on/off tick. Server is shown inside the Game column;
+        # Status is kept in the data (the row colour still follows it) but not shown
+        self.tree.configure(displaycolumns=("name", "on", "game", "runtime", "pid"))
         self.tree.tag_configure("alt", background=ROW_ALT)
         for tag, color in [("good", GREEN), ("warn", YELLOW), ("bad", PINK), ("idle", FG_DIM)]:
             self.tree.tag_configure(tag, foreground=color)
-        sy = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sy.set)
-        self.tree.pack(side="left", fill="both", expand=True)
+        # Online dots, right of PID. A Treeview can only show images in its first column,
+        # so they live in a narrow second list kept in step with this one (rows, order,
+        # scrolling, selection): see sync_dots.
+        self.dot_tree = ttk.Treeview(frame, show="tree headings", selectmode="none", cursor="hand2",
+                                     style="Flush.Treeview")
+        self.dot_tree.heading("#0", text="Online", anchor="center")
+        self.dot_tree.column("#0", width=px(self.DOT_COL_W), minwidth=px(self.DOT_COL_W), stretch=False)
+        self.dot_tree.tag_configure("alt", background=ROW_ALT)
+
+        def scroll_both(*a):
+            self.tree.yview(*a)
+            self.dot_tree.yview(*a)
+
+        def tree_scrolled(first, last):
+            sy.set(first, last)
+            if abs(self.dot_tree.yview()[0] - float(first)) > 1e-6:
+                self.dot_tree.yview_moveto(first)
+
+        def dots_scrolled(first, last):
+            if abs(self.tree.yview()[0] - float(first)) > 1e-6:
+                self.tree.yview_moveto(first)
+
+        sy = ttk.Scrollbar(frame, orient="vertical", command=scroll_both)
+        self.tree.configure(yscrollcommand=tree_scrolled)
+        self.dot_tree.configure(yscrollcommand=dots_scrolled)
         sy.pack(side="right", fill="y")
+        self.dot_tree.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>",
+                       lambda e: self.dot_tree.selection_set(
+                           [r for r in self.tree.selection() if self.dot_tree.exists(r)]), add="+")
+        # Tk's own column stretching can leave a few pixels empty at the right end of the
+        # header bar (a dark notch before Online): let Game take up exactly what's left
+        def fill_width(e):
+            others = sum(self.tree.column(c, "width") for c in self.tree["displaycolumns"] if c != "game")
+            want = max(self.tree.column("game", "minwidth"), e.width - others)
+            if self.tree.column("game", "width") != want:
+                self.tree.column("game", width=want)
+        self.tree.bind("<Configure>", fill_width, add="+")
+        self.dot_tree.bind("<ButtonPress-1>", self.dot_click)
+        self.dot_tree.bind("<Double-1>", lambda e: (self.edit(), "break")[1])
         self.tree.bind("<Double-1>", lambda e: self.edit())
         self.tree.bind("<Delete>", lambda e: self.remove())
         self.tree.bind("<Control-a>", lambda e: (self.select_all(), "break")[1])
@@ -3460,12 +3491,41 @@ class App(tk.Tk):
         self.tree.bind("<Control-Up>", lambda e: (self.move_selected(-1), "break")[1])
         self.tree.bind("<Control-Down>", lambda e: (self.move_selected(1), "break")[1])
 
+    # ---------------------------------------------------------- online dots
+    def sync_dots(self):
+        """Make the Online list match the accounts list: same rows, order and selection."""
+        rows = self.tree.get_children()
+        keep = set(rows)
+        gone = [r for r in self.dot_tree.get_children() if r not in keep]
+        if gone:
+            self.dot_tree.delete(*gone)
+        for i, r in enumerate(rows):
+            tags = ("alt",) if i % 2 else ()
+            if self.dot_tree.exists(r):
+                self.dot_tree.item(r, image=self.presence_dot(r), tags=tags)
+            else:
+                self.dot_tree.insert("", "end", iid=r, image=self.presence_dot(r), tags=tags)
+            self.dot_tree.move(r, "", i)
+        self.dot_tree.selection_set([r for r in self.tree.selection() if self.dot_tree.exists(r)])
+        self.dot_tree.yview_moveto(self.tree.yview()[0])
+
+    def dot_click(self, e):
+        """A click in the Online column selects that account in the main list."""
+        row = self.dot_tree.identify_row(e.y)
+        if row and self.tree.exists(row):
+            if e.state & 0x0004:  # Ctrl: add/remove it
+                self.tree.selection_toggle(row)
+            else:
+                self.tree.selection_set(row)
+            self.tree.focus(row)
+            self.tree.focus_set()
+        return "break"
+
     # ------------------------------------------------------------ reordering
     def drag_start(self, e):
         row = self.tree.identify_row(e.y)
         modifier = e.state & 0x0005  # Shift / Ctrl clicks are for selecting
-        # "tree" = the presence-dot column, "cell" = any other column: both start a drag
-        if row and not modifier and self.tree.identify_region(e.x, e.y) in ("cell", "tree"):
+        if row and not modifier and self.tree.identify_region(e.x, e.y) == "cell":
             self.drag = {"row": row, "moved": False}
         else:
             self.drag = None
@@ -3488,6 +3548,7 @@ class App(tk.Tk):
         new_index = kids.index(target)
         for r in rows:
             self.tree.move(r, "", new_index)
+        self.sync_dots()
         if not self.drag["moved"]:
             self.drag["moved"] = True
             self.tree.configure(cursor="sb_v_double_arrow")
@@ -3509,6 +3570,7 @@ class App(tk.Tk):
             return
         for i in (idx if step < 0 else reversed(idx)):
             self.tree.move(kids[i], "", i + step)
+        self.sync_dots()
         self.tree.see(kids[idx[0] if step < 0 else idx[-1]])
         self.save_order()
 
@@ -3596,8 +3658,8 @@ class App(tk.Tk):
                 elif ev[0] == "presence":
                     _, acc_id, state = ev
                     self.presence[acc_id] = state
-                    if self.tree.exists(acc_id):
-                        self.tree.item(acc_id, image=self.dots[state])
+                    if self.dot_tree.exists(acc_id):
+                        self.dot_tree.item(acc_id, image=self.dots[state])
         except queue.Empty:
             pass
         if self.engine and not self.engine.is_alive():
@@ -3628,10 +3690,10 @@ class App(tk.Tk):
     def build_log_panel(self, card):
         hdr = tk.Frame(card, bg=CARD)
         hdr.pack(fill="x", padx=px(12), pady=(px(6), px(2)))
-        self.log_arrow = tk.Label(hdr, text="▾", bg=CARD, fg=ACCENT_HOVER, font=(FONT, 10, "bold"),
+        self.log_arrow = tk.Label(hdr, text="▾", bg=CARD, fg="#8a8a8a", font=(FONT, 10, "bold"),
                                   cursor="hand2")
         self.log_arrow.pack(side="left")
-        title = tk.Label(hdr, text="✦ ACTIVITY", bg=CARD, fg=ACCENT_HOVER, font=(FONT, 9, "bold"),
+        title = tk.Label(hdr, text="✦ ACTIVITY", bg=CARD, fg="#8a8a8a", font=(FONT, 9, "bold"),
                          cursor="hand2")
         title.pack(side="left", padx=(px(4), 0))
         self.log_count = tk.Label(hdr, text="", bg=CARD, fg="#8a8a8a", font=(FONT, 8))
@@ -3950,16 +4012,18 @@ class App(tk.Tk):
     STATUS_ICON = {"good": "●", "warn": "◐", "bad": "▲", "idle": "○"}
     PRESENCE_COLORS = {"game": "#22c55e", "online": "#3b82f6", "offline": None}
 
+    DOT_COL_W = 70  # width of the Online column
+
     def make_dot(self, color):
-        """Small round dot image for the first column (blank = offline)."""
-        size, d = px(16), px(10)
-        img = tk.PhotoImage(width=size, height=size)
+        """Round dot image for the Online column (blank = offline). As wide as the column,
+        dot in the middle: a Treeview image can't be centred any other way."""
+        w, h, d = px(self.DOT_COL_W) - px(8), px(16), px(10)
+        img = tk.PhotoImage(width=w, height=h)
         if color:
-            c = (size - 1) / 2
-            r = d / 2
-            for y in range(size):
-                for x in range(size):
-                    if (x - c) ** 2 + (y - c) ** 2 <= r * r:
+            cx, cy, r = (w - 1) / 2, (h - 1) / 2, d / 2
+            for y in range(h):
+                for x in range(int(cx - r) - 1, int(cx + r) + 2):
+                    if (x - cx) ** 2 + (y - cy) ** 2 <= r * r:
                         img.put(color, (x, y))
         return img
 
@@ -4282,8 +4346,9 @@ class App(tk.Tk):
         self.tree.delete(*self.tree.get_children())
         for i, a in enumerate(self.snapshot_accounts()):
             self.tree.insert("", "end", iid=a["id"], values=self.row_values(a),
-                             tags=self.row_tags(a, i), image=self.presence_dot(a["id"]))
+                             tags=self.row_tags(a, i))
         self.tree.selection_set([i for i in sel if self.tree.exists(i)])
+        self.sync_dots()
         self.fetch_game_names()
 
     def update_row(self, acc_id):
