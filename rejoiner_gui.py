@@ -31,6 +31,7 @@ import re
 import secrets
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -79,6 +80,7 @@ DEFAULT_SETTINGS = {
     "min_seconds_between_rejoins": 20,
     "join_timeout_sec": 150,  # launched but never got into a game -> rejoin
     "auto_start": False,      # press Start by itself when the app opens
+    "roblox_version": "newest",  # or "previous": the version before the newest
 }
 # The client logs "setStage: (stage:X)". UGCGame = in a game; LuaApp = sitting in the
 # Roblox app (home page / For you / Charts) instead of a game.
@@ -128,19 +130,22 @@ def log_marks(text, patterns):
 HUNG_CHECKS_BEFORE_REJOIN = 2  # frozen this many checks in a row -> rejoin
 
 # ======================================================================== theme
-BG = "#0a1222"        # main background
-FIELD = "#121c31"     # entries, list, log
-BTN = "#1a2640"       # buttons
-BTN_HOVER = "#24345a"
-BORDER = "#2a3a5c"
+BG = "#292929"        # main background (flat charcoal)
+FIELD = "#1e1f28"     # the account list and log
+ENTRY = "#3a3a3a"     # text boxes
+BTN = "#292929"       # buttons: same as the window, thin dark edge
+BTN_HOVER = "#3a3a3a"
+BTN_PRESSED = "#1f1f1f"
+BORDER = "#0d0d0d"    # button edges
+EDGE = "#828790"      # frame around the list and log
 FG = "#ffffff"
-FG_DIM = "#9aa6bf"    # hint text
-SELECT = "#3b2a6e"
-CARD = "#0f1930"      # panels
-ROW_ALT = "#16213b"   # striped rows
-ACCENT = "#8b5cf6"    # violet
-ACCENT_HOVER = "#a78bfa"
-PINK = "#ec4899"
+FG_DIM = "#a0a0a0"    # hint text
+SELECT = "#0078d4"    # Windows blue
+CARD = FIELD          # panels
+ROW_ALT = FIELD       # no stripes
+ACCENT = "#0078d4"
+ACCENT_HOVER = "#4ca0e8"
+PINK = "#ff6b6b"
 CYAN = "#22d3ee"
 GREEN = "#34d399"
 YELLOW = "#fbbf24"
@@ -285,16 +290,16 @@ class DarkMenu:
         self.close()
         win = self.win = tk.Toplevel(self.master)
         win.overrideredirect(True)
-        win.configure(bg=BORDER)
+        win.configure(bg=EDGE)
         win.attributes("-topmost", True)
-        inner = tk.Frame(win, bg=CARD)
+        inner = tk.Frame(win, bg=BG)
         inner.pack(padx=1, pady=1)
         for label, command in self.items:
-            item = tk.Label(inner, text=label, bg=CARD, fg=FG, font=(FONT, 9), anchor="w",
+            item = tk.Label(inner, text=label, bg=BG, fg=FG, font=(FONT, 10), anchor="w",
                             padx=px(14), pady=px(7), cursor="hand2")
             item.pack(fill="x")
             item.bind("<Enter>", lambda e, w=item: w.configure(bg=SELECT))
-            item.bind("<Leave>", lambda e, w=item: w.configure(bg=CARD))
+            item.bind("<Leave>", lambda e, w=item: w.configure(bg=BG))
             item.bind("<ButtonRelease-1>", lambda e, c=command: (self.close(), c()))
         win.geometry(f"+{x}+{y}")
         win.bind("<Escape>", self.close)
@@ -563,64 +568,61 @@ def apply_theme(root):
                 troughcolor=FIELD, selectbackground=SELECT, selectforeground=FG,
                 insertcolor=FG, arrowcolor=FG, font=(FONT, 10))
     s.map(".", foreground=[("disabled", FG_DIM)])
-    s.configure("TButton", background=BTN, foreground=FG, bordercolor=BORDER,
-                lightcolor=BTN, darkcolor=BTN, focuscolor=BTN, padding=(px(8), px(2)),
-                font=(FONT, 9), width=-4)  # size to the text (theme default is a wide minimum)
-    s.map("TButton", background=[("disabled", BG), ("pressed", SELECT), ("active", BTN_HOVER)],
-          lightcolor=[("active", BTN_HOVER)], darkcolor=[("active", BTN_HOVER)],
-          bordercolor=[("active", ACCENT)])
-    # big glowing primary / danger buttons
-    s.configure("Accent.TButton", background=ACCENT, bordercolor=ACCENT_HOVER,
-                lightcolor=ACCENT, darkcolor=ACCENT, focuscolor=ACCENT,
-                font=(FONT, 9, "bold"), padding=(px(14), px(2)))
-    s.map("Accent.TButton", background=[("disabled", BTN), ("pressed", PINK), ("active", ACCENT_HOVER)],
-          lightcolor=[("active", ACCENT_HOVER)], darkcolor=[("active", ACCENT_HOVER)],
-          bordercolor=[("disabled", BORDER)], foreground=[("disabled", FG_DIM)])
-    s.configure("Danger.TButton", background="#3a1626", bordercolor=PINK,
-                lightcolor="#3a1626", darkcolor="#3a1626", focuscolor="#3a1626",
-                font=(FONT, 9, "bold"), padding=(px(14), px(2)))
-    for name in ("Danger.TButton", "CardDanger.TButton"):  # CardDanger: same, sitting on a panel
-        s.configure(name, background="#3a1626", bordercolor=PINK,
-                    lightcolor="#3a1626", darkcolor="#3a1626", focuscolor="#3a1626",
-                    font=(FONT, 9, "bold"), padding=(px(14), px(2)))
-        s.map(name, background=[("disabled", BTN), ("pressed", PINK), ("active", "#5a1e3a")],
-              lightcolor=[("active", "#5a1e3a")], darkcolor=[("active", "#5a1e3a")],
-              bordercolor=[("disabled", BORDER)], foreground=[("disabled", FG_DIM)])
+    # flat square buttons: window-coloured, thin dark edge, lighter on hover.
+    # Start / Stop / Kill look the same, only their text is coloured.
+    for name, fg, bold in (("TButton", FG, False), ("Accent.TButton", "#6fd08c", True),
+                           ("Danger.TButton", PINK, True), ("CardDanger.TButton", PINK, True)):
+        s.configure(name, background=BTN, foreground=fg, bordercolor=BORDER,
+                    lightcolor=BTN, darkcolor=BTN, focuscolor=BTN, borderwidth=1,
+                    padding=(px(14) if bold else px(10), px(4)),
+                    font=(FONT, 10, "bold") if bold else (FONT, 10),
+                    width=-4)  # size to the text (theme default is a wide minimum)
+        s.map(name, background=[("disabled", BTN), ("pressed", BTN_PRESSED), ("active", BTN_HOVER)],
+              lightcolor=[("pressed", BTN_PRESSED), ("active", BTN_HOVER)],
+              darkcolor=[("pressed", BTN_PRESSED), ("active", BTN_HOVER)],
+              foreground=[("disabled", FG_DIM)])
     s.configure("Card.TFrame", background=CARD)
     s.configure("Card.TLabel", background=CARD, foreground=FG)
     s.configure("CardDim.TLabel", background=CARD, foreground=FG_DIM, font=(FONT, 9))
     s.configure("Section.TLabel", background=BG, foreground=FG_DIM, font=(FONT, 9, "bold"))
     for w in ("TEntry", "TSpinbox"):
-        s.configure(w, fieldbackground=FIELD, foreground=FG, insertcolor=FG,
-                    lightcolor=FIELD, darkcolor=FIELD, background=BTN)
-        s.map(w, fieldbackground=[("disabled", BG)], foreground=[("disabled", FG_DIM)])
-    for w in ("TCheckbutton", "TRadiobutton"):
-        s.configure(w, background=BG, foreground=FG, indicatorbackground=FIELD,
-                    indicatorforeground=FG, focuscolor=BG)
-        s.map(w, background=[("active", BG)], indicatorbackground=[("selected", SELECT)])
-    s.configure("TLabelframe", background=BG, bordercolor=BORDER)
+        s.configure(w, fieldbackground=ENTRY, foreground=FG, insertcolor=FG, bordercolor=ENTRY,
+                    lightcolor=ENTRY, darkcolor=ENTRY, background=BTN)
+        s.map(w, fieldbackground=[("disabled", "#303030"), ("readonly", ENTRY)],
+              foreground=[("disabled", FG_DIM)],
+              bordercolor=[("disabled", "#303030"), ("focus", ACCENT)],
+              lightcolor=[("disabled", "#303030")], darkcolor=[("disabled", "#303030")])
+    for w in ("TCheckbutton", "TRadiobutton"):  # white boxes, blue when ticked
+        s.configure(w, background=BG, foreground=FG, indicatorbackground="#f3f3f3",
+                    indicatorforeground=FG, focuscolor=BG, bordercolor="#858585")
+        s.map(w, background=[("active", BG)], indicatorbackground=[("selected", ACCENT)])
+    s.configure("TLabelframe", background=BG, bordercolor=EDGE)
     s.configure("TLabelframe.Label", background=BG, foreground=FG)
     s.configure("Treeview", background=FIELD, fieldbackground=FIELD, foreground=FG,
-                bordercolor=CARD, lightcolor=CARD, darkcolor=CARD, rowheight=px(32),
-                font=(FONT, 10))
+                bordercolor=FIELD, lightcolor=FIELD, darkcolor=FIELD, rowheight=px(32),
+                font=(FONT, 11))
     s.map("Treeview", background=[("selected", SELECT)])
     # no expand-arrow space in the first column: it only holds the presence dot
     s.layout("Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
         ("Treeitem.image", {"side": "left", "sticky": ""}),
         ("Treeitem.text", {"side": "left", "sticky": ""})]})])  # no focus box around the empty text
-    s.configure("Treeview.Heading", background=CARD, foreground=ACCENT_HOVER, bordercolor=CARD,
-                lightcolor=CARD, darkcolor=CARD, relief="flat", font=(FONT, 9, "bold"),
-                padding=(px(6), px(8)))
-    s.map("Treeview.Heading", background=[("active", CARD)], foreground=[("active", PINK)])
-    s.configure("Vertical.TScrollbar", background=BTN, troughcolor=FIELD,
-                bordercolor=BORDER, lightcolor=BTN, darkcolor=BTN, arrowcolor=FG)
-    s.map("Vertical.TScrollbar", background=[("active", BTN_HOVER)])
+    # white header row with black text and light column dividers
+    s.configure("Treeview.Heading", background="#ffffff", foreground="#000000", bordercolor="#e5e5e5",
+                lightcolor="#ffffff", darkcolor="#e5e5e5", relief="flat", font=(FONT, 11),
+                padding=(px(6), px(4)))
+    s.map("Treeview.Heading", background=[("active", "#d9ebf9")], foreground=[("active", "#000000")])
+    # light Windows-style scrollbar: grey thumb on a pale track
+    s.configure("Vertical.TScrollbar", background="#858585", troughcolor="#f0f0f0",
+                bordercolor="#f0f0f0", lightcolor="#858585", darkcolor="#858585",
+                arrowcolor="#606060", gripcount=0)
+    s.map("Vertical.TScrollbar", background=[("active", "#606060")],
+          lightcolor=[("active", "#606060")], darkcolor=[("active", "#606060")])
 
 
 # ================================================================ bubbly look
 # Rounded, pill-shaped buttons and soft rounded cards. Needs Pillow (for smooth,
-# anti-aliased curves); without it, or with "bubbly": false in config.json, the app
-# keeps the original square look. Toggle it with the "✨ Bubbly" switch at the bottom.
+# anti-aliased curves). Off by default ("rounded" in config.json): the app uses the flat
+# square look. Toggle it with "✨ Bubbly Look" in Settings.
 try:
     from PIL import Image as _PILImage, ImageDraw as _PILDraw, ImageTk as _PILTk
 except ImportError:
@@ -663,7 +665,7 @@ def apply_bubbly(root):
 
     pill("TButton", BTN, BTN_HOVER, SELECT, BORDER, ACCENT)
     pill("Card.TButton", BTN, BTN_HOVER, SELECT, BORDER, ACCENT, CARD, BORDER, outside=CARD)  # on a panel
-    pill("Accent.TButton", ACCENT, ACCENT_HOVER, PINK, ACCENT_HOVER, "#c4b5fd", BTN, BORDER)
+    pill("Accent.TButton", ACCENT, ACCENT_HOVER, PINK, ACCENT_HOVER, "#9cc9f0", BTN, BORDER)
     pill("Danger.TButton", "#3a1626", "#5a1e3a", PINK, PINK, "#f9a8d4", BTN, BORDER)
     pill("CardDanger.TButton", "#3a1626", "#5a1e3a", PINK, PINK, "#f9a8d4", BTN, BORDER, outside=CARD)
     s.configure("Accent.TButton", padding=(px(14), px(4)))
@@ -732,7 +734,7 @@ def make_card(parent):
     """A card panel. Returns (outer, inner): pack/grid the outer one, put content in
     the inner one. Bubbly: soft rounded corners; classic: square with a thin border."""
     if not BUBBLY:
-        f = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
+        f = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=EDGE)
         return f, f
     # Plain frame + 4 pre-drawn corner pieces + thin border strips, all pinned with
     # place(): resizing only moves them, nothing is ever redrawn (that was the lag).
@@ -862,7 +864,7 @@ def load_config():
         "accounts": accounts,
         "hide_usernames": bool(cfg.get("hide_usernames", False)),
         "log_collapsed": bool(cfg.get("log_collapsed", False)),
-        "bubbly": bool(cfg.get("bubbly", True)),
+        "rounded": bool(cfg.get("rounded", False)),  # was "bubbly" (on by default)
         "onboarded": bool(cfg.get("onboarded", False)),  # the first-run setup wizard was done
         "game_names": dict(cfg.get("game_names", {})),  # place id -> game name (cache)
         # phone view: off by default, home network / Tailscale only, locked behind a random
@@ -1221,6 +1223,131 @@ def internet_ok():
         return True
     except requests.RequestException:
         return False
+
+
+# -------------------------------------------------------------- Roblox version
+# Settings -> Roblox Version. Newest launches through Roblox's own launcher, which updates
+# first. Previous runs the version before the newest, straight from a saved copy.
+# Roblox deletes the old version when it updates and no longer publishes old version ids
+# (its deploy history says "version-hidden"), so NeverIdle keeps its own copy of each
+# version it finds installed, the newest two.
+ROBLOX_VERSIONS_DIR = _LOCAL / "Roblox" / "Versions"
+SAVED_VERSIONS_DIR = DATA_DIR / "RobloxVersions"
+SAVED_VERSIONS_FILE = SAVED_VERSIONS_DIR / "versions.json"  # [{"hash", "version"}], oldest first
+CLIENT_VERSION_URL = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsPlayer"
+KEEP_VERSIONS = 2
+ROBLOX_INSTALLERS = {"robloxplayerlauncher.exe", "robloxplayerinstaller.exe"}
+_versions_lock = threading.Lock()
+_live_version = {"at": 0.0, "val": None}
+
+
+def saved_versions():
+    """Saved copies that are complete, oldest first."""
+    try:
+        data = json.loads(SAVED_VERSIONS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [v for v in data if isinstance(v, dict) and v.get("hash")
+            and (SAVED_VERSIONS_DIR / v["hash"] / "RobloxPlayerBeta.exe").exists()]
+
+
+def live_roblox_version():
+    """(version id, version number) Roblox currently serves, or None if unknown."""
+    if time.time() - _live_version["at"] > 600:
+        _live_version["at"] = time.time()
+        try:
+            d = requests.get(CLIENT_VERSION_URL, timeout=8).json()
+            _live_version["val"] = (d["clientVersionUpload"], d.get("version", ""))
+        except Exception:
+            pass  # keep the last answer
+    return _live_version["val"]
+
+
+def previous_version():
+    """The saved version just before the newest one, or None if there isn't one yet."""
+    saved = saved_versions()
+    live = live_roblox_version()
+    newest = live[0] if live else (saved[-1]["hash"] if saved else None)
+    older = [v for v in saved if v["hash"] != newest]
+    return older[-1] if older else None
+
+
+def version_label(v):
+    return v.get("version") or v["hash"]
+
+
+def _in_use(folder):
+    for p in psutil.process_iter(["exe"]):
+        try:
+            if p.info["exe"] and Path(p.info["exe"]).is_relative_to(folder):
+                return True
+        except (ValueError, OSError):
+            pass
+    return False
+
+
+def save_installed_versions():
+    """Copy any installed Roblox version not saved yet; keep the newest KEEP_VERSIONS.
+    Returns the labels of the versions just saved."""
+    import shutil
+    with _versions_lock:
+        if any((p.info["name"] or "").lower() in ROBLOX_INSTALLERS
+               for p in psutil.process_iter(["name"])):
+            return []  # mid-update: the new folder may be half written
+        saved = saved_versions()
+        known = {v["hash"] for v in saved}
+        try:
+            found = [d for d in ROBLOX_VERSIONS_DIR.iterdir()
+                     if d.name.startswith("version-") and d.name not in known
+                     and (d / "RobloxPlayerBeta.exe").exists()]
+        except OSError:
+            found = []
+        found.sort(key=lambda d: (d / "RobloxPlayerBeta.exe").stat().st_mtime)
+        live = live_roblox_version()
+        added = []
+        for d in found:
+            tmp = SAVED_VERSIONS_DIR / (d.name + ".partial")
+            try:
+                shutil.rmtree(tmp, ignore_errors=True)
+                shutil.copytree(d, tmp)
+                tmp.rename(SAVED_VERSIONS_DIR / d.name)
+            except OSError:
+                shutil.rmtree(tmp, ignore_errors=True)
+                continue
+            v = {"hash": d.name, "version": live[1] if live and live[0] == d.name else ""}
+            saved.append(v)
+            added.append(version_label(v))
+        while len(saved) > KEEP_VERSIONS:  # drop the oldest, unless a window still runs it
+            folder = SAVED_VERSIONS_DIR / saved[0]["hash"]
+            if _in_use(folder):
+                break
+            shutil.rmtree(folder, ignore_errors=True)
+            saved.pop(0)
+        if added or len(saved) != len(known):
+            SAVED_VERSIONS_DIR.mkdir(parents=True, exist_ok=True)
+            SAVED_VERSIONS_FILE.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+        return added
+
+
+def launch_roblox(uri, settings):
+    """Open a roblox-player: launch link on the version picked in Settings. Returns
+    (the folder of the version it runs, or None for Roblox's own launcher, a note for the log)."""
+    if settings.get("roblox_version") == "previous":
+        prev = previous_version()
+        if prev:
+            folder = SAVED_VERSIONS_DIR / prev["hash"]
+            subprocess.Popen([str(folder / "RobloxPlayerBeta.exe"), uri], cwd=str(folder),
+                             creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+            return folder, f"on the previous Roblox version ({version_label(prev)})"
+        os.startfile(uri)
+        return None, ("on the newest Roblox version: no previous version is saved yet "
+                      "(NeverIdle saves one when Roblox updates)")
+    try:
+        save_installed_versions()  # the launcher may update now and delete this version
+    except Exception:
+        pass
+    os.startfile(uri)
+    return None, ""
 
 
 if os.name == "nt":
@@ -2419,7 +2546,9 @@ class Engine(threading.Thread):
                      "were open), so this launch will probably fail. Close EVERY Roblox window "
                      "once to reset it.", acc["name"])
         before = roblox_pids()
-        os.startfile(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")))
+        folder, note = launch_roblox(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")), s)
+        if note:
+            self.log(f"Launching {note}.", acc["name"], "info")
         if acc.get("fullscreen") and st["uid"]:
             fullscreen_when_ready(st["uid"])
 
@@ -2445,6 +2574,15 @@ class Engine(threading.Thread):
             if not self.stop_evt.is_set():
                 self.retry_later(acc, st, "Client never opened")
             return
+        if folder:
+            # an already running Roblox (e.g. its tray process) can take the launch over
+            try:
+                if not Path(psutil.Process(st["pid"]).exe()).is_relative_to(folder):
+                    self.log("Roblox handed this launch to a window on another version, so it may "
+                             "be on the newest one. Close every Roblox window to fix it.",
+                             acc["name"], "warning")
+            except (psutil.Error, ValueError):
+                pass
 
         deadline = time.time() + 30
         while time.time() < deadline and not st["log_path"] and not self.stop_evt.is_set():
@@ -2687,10 +2825,10 @@ def fullscreen_when_ready(uid, timeout=180):
     threading.Thread(target=run, daemon=True).start()
 
 
-def quick_launch(acc):
+def quick_launch(acc, settings):
     """Launch this account into its game, nothing else (used by Launch Selected when
     auto-rejoin is off). First closes any Roblox window already logged into it: two
-    windows on one account keep kicking each other."""
+    windows on one account keep kicking each other. Returns the version note for the log."""
     if not acc.get("place_id"):
         raise RuntimeError("no game set (Edit the account to add one)")
     uid = int(get_user(acc["cookie"])["id"])
@@ -2700,36 +2838,47 @@ def quick_launch(acc):
     if old:
         time.sleep(2)
     ticket = get_auth_ticket(acc["cookie"])
-    os.startfile(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")))
+    _, note = launch_roblox(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")), settings)
     if acc.get("fullscreen"):
         fullscreen_when_ready(uid)
+    return note
 
 
 # ==================================================================== dialogs
-class GameFrame(ttk.LabelFrame):
-    def __init__(self, master, place_id=None, link_code=""):
-        super().__init__(master, text="Game", padding=px(8))
-        self.mode = tk.StringVar(value="private" if link_code else "public")
-        ttk.Radiobutton(self, text="Public Game", variable=self.mode, value="public",
-                        command=self._sync).grid(row=0, column=0, sticky="w")
-        ttk.Radiobutton(self, text="Private Server", variable=self.mode, value="private",
-                        command=self._sync).grid(row=0, column=1, sticky="w")
+class GameFrame(ttk.Frame):
+    """The Game section of the account window, laid out like Settings: a titled row with
+    the Public / Private choice on the right, then the boxes."""
 
-        ttk.Label(self, text="Place ID or Game Link").grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(8), px(0)))
+    def __init__(self, master, place_id=None, link_code=""):
+        super().__init__(master)
+        self.columnconfigure(0, weight=1)
+        self.mode = tk.StringVar(value="private" if link_code else "public")
+        ttk.Label(self, text="🎮  Game").grid(row=0, column=0, sticky="w")
+        pick = ttk.Frame(self)
+        pick.grid(row=0, column=1, sticky="e", padx=(px(16), 0))
+        ttk.Radiobutton(pick, text="Public Game", variable=self.mode, value="public",
+                        command=self._sync).pack(side="left")
+        ttk.Radiobutton(pick, text="Private Server", variable=self.mode, value="private",
+                        command=self._sync).pack(side="left", padx=(px(12), 0))
+        ttk.Label(self, text="Where this account joins every time it launches.", foreground=FG_DIM,
+                  font=(FONT, 8)).grid(row=1, column=0, columnspan=2, sticky="w")
+
+        ttk.Label(self, text="Place ID or Game Link", foreground=FG_DIM).grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(px(10), px(2)))
         self.place = ttk.Entry(self, width=64)
-        self.place.grid(row=2, column=0, columnspan=2, sticky="ew")
+        self.place.grid(row=3, column=0, columnspan=2, sticky="ew", ipady=px(2))
         if place_id:
             self.place.insert(0, str(place_id))
 
-        self.priv_lbl = ttk.Label(self, text="Private Server Link (or link code)")
-        self.priv_lbl.grid(row=3, column=0, columnspan=2, sticky="w", pady=(px(8), px(0)))
+        self.priv_lbl = ttk.Label(self, text="Private Server Link (or link code)", foreground=FG_DIM)
+        self.priv_lbl.grid(row=4, column=0, columnspan=2, sticky="w", pady=(px(10), px(2)))
         self.priv = ttk.Entry(self, width=64)
-        self.priv.grid(row=4, column=0, columnspan=2, sticky="ew")
+        self.priv.grid(row=5, column=0, columnspan=2, sticky="ew", ipady=px(2))
         if link_code:
             self.priv.insert(0, link_code)
-        self.hint = ttk.Label(self, foreground=FG_DIM,
+        self.hint = ttk.Label(self, foreground=FG_DIM, font=(FONT, 8),
                               text="Paste the whole private server link. The place ID fills in from it.")
-        self.hint.grid(row=5, column=0, columnspan=2, sticky="w", pady=(px(2), px(0)))
+        self.hint.grid(row=6, column=0, columnspan=2, sticky="w", pady=(px(2), px(0)))
         self._sync()
 
     def _sync(self):
@@ -2772,43 +2921,50 @@ class AccountDialog(tk.Toplevel):
         dark_titlebar(self)
         self.result = None
 
-        body = ttk.Frame(self, padding=px(12))
+        body = ttk.Frame(self, padding=px(16))
         body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+
+        def hint(r, text):
+            ttk.Label(body, text=text, foreground=FG_DIM, font=(FONT, 8)).grid(
+                row=r, column=0, columnspan=2, sticky="w")
 
         # the name is always the account's Roblox username (read from the cookie)
         self.old_name = acc.get("name", "")
-        ttk.Label(body, text="Username").grid(row=0, column=0, sticky="w")
+        ttk.Label(body, text="👤  Username").grid(row=0, column=0, sticky="w")
         self.name = ttk.Label(body, text=self.old_name or "(filled in from the cookie)",
                               foreground=FG if self.old_name else FG_DIM)
-        self.name.grid(row=0, column=1, columnspan=2, sticky="w", padx=(px(8), px(0)))
+        self.name.grid(row=0, column=1, sticky="e", padx=(px(16), 0))
+        hint(1, "Always the Roblox username, read from the cookie.")
 
-        ttk.Label(body, text=".ROBLOSECURITY").grid(row=1, column=0, sticky="w", pady=(px(8), px(0)))
+        ttk.Label(body, text="🍪  Cookie").grid(row=2, column=0, sticky="w", pady=(px(14), 0))
+        tools = ttk.Frame(body)
+        tools.grid(row=2, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
+        self.show = tk.BooleanVar()
+        ttk.Checkbutton(tools, text="Show", variable=self.show,
+                        command=lambda: self.cookie.configure(show="" if self.show.get() else "•")).pack(side="left")
+        ttk.Button(tools, text="Check Cookie", command=self.check).pack(side="left", padx=(px(8), 0))
+        hint(3, "The account's .ROBLOSECURITY cookie.")
         self.cookie = ttk.Entry(body, width=60, show="•")
-        self.cookie.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(px(8), px(0)), pady=(px(8), px(0)))
+        self.cookie.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(px(6), 0), ipady=px(2))
         self.cookie.insert(0, acc.get("cookie", ""))
 
-        row2 = ttk.Frame(body)
-        row2.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(px(8), px(0)), pady=(px(4), px(0)))
-        self.show = tk.BooleanVar()
-        ttk.Checkbutton(row2, text="Show Cookie", variable=self.show,
-                        command=lambda: self.cookie.configure(show="" if self.show.get() else "•")).pack(side="left")
-        ttk.Button(row2, text="Check Cookie", command=self.check).pack(side="right")
-
         self.enabled = tk.BooleanVar(value=acc.get("enabled", True))
-        opts = ttk.Frame(body)
-        opts.grid(row=3, column=1, columnspan=2, sticky="w", padx=(px(8), px(0)), pady=(px(6), px(0)))
-        ttk.Checkbutton(opts, text="Enabled", variable=self.enabled).pack(side="left")
+        ttk.Checkbutton(body, text="⏻  Enabled", variable=self.enabled).grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
+        hint(6, "Auto-rejoin keeps enabled accounts in game.")
         self.fullscreen = tk.BooleanVar(value=acc.get("fullscreen", False))
-        ttk.Checkbutton(opts, text="Launch Maximized (fills the screen)", variable=self.fullscreen).pack(
-            side="left", padx=(px(18), 0))
+        ttk.Checkbutton(body, text="⛶  Launch Maximized", variable=self.fullscreen).grid(
+            row=7, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
+        hint(8, "Its Roblox window fills the screen.")
 
         self.game = GameFrame(body, acc.get("place_id"), acc.get("link_code", ""))
-        self.game.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(px(10), px(0)))
+        self.game.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(px(16), 0))
 
         btns = ttk.Frame(body)
-        btns.grid(row=5, column=0, columnspan=3, sticky="e", pady=(px(12), px(0)))
-        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right")
-        ttk.Button(btns, text="Save", command=self.save).pack(side="right", padx=px(6))
+        btns.grid(row=10, column=0, columnspan=2, sticky="e", pady=(px(18), px(0)))
+        ttk.Button(btns, text="Save", command=self.save).pack(side="left")
+        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="left", padx=(px(8), 0))
         self.bind("<Escape>", lambda e: self.destroy())
 
         self.grab_set()
@@ -3034,7 +3190,7 @@ class App(tk.Tk):
             except tk.TclError:
                 pass
         apply_theme(self)
-        if self.cfg["bubbly"] and _PILImage:
+        if self.cfg["rounded"] and _PILImage:
             apply_bubbly(self)
         self.geometry(f"{px(1180)}x{px(720)}")
         self.minsize(px(800), px(460))
@@ -3056,6 +3212,7 @@ class App(tk.Tk):
         self._stats_saved = time.time()
         self.dots = {state: self.make_dot(color) for state, color in self.PRESENCE_COLORS.items()}
         self.box_off, self.box_on = self.make_checkbox(False), self.make_checkbox(True)
+        self.style_indicators()
 
         self.web = None
         self.activity = ActivityLog()
@@ -3073,6 +3230,7 @@ class App(tk.Tk):
         self.start_web()
         self.watcher = PresenceWatcher(self)
         self.watcher.start()
+        threading.Thread(target=self.keep_roblox_versions, daemon=True).start()
 
         # show the window only now, fully built and at its real size (no blank flash)
         self.update_idletasks()
@@ -3143,7 +3301,7 @@ class App(tk.Tk):
         self.bar = tk.Label(foot, text="Idle", bg=BG, fg=FG_DIM, font=(FONT, 9), anchor="w")
         self.bar.pack(side="left", padx=(px(4), px(0)))
         # settings live behind the gear (bottom right)
-        self.bubbly_var = tk.BooleanVar(value=self.cfg["bubbly"])
+        self.bubbly_var = tk.BooleanVar(value=self.cfg["rounded"])
         self.delay = tk.IntVar(value=self.cfg["settings"]["seconds_between_launches"])
         self.interval = tk.IntVar(value=self.cfg["settings"]["check_interval_sec"])
         self.settings_win = None
@@ -3179,7 +3337,7 @@ class App(tk.Tk):
         tk.Label(title_row, text="✦ ACCOUNTS", bg=CARD, fg=ACCENT_HOVER,
                  font=(FONT, 9, "bold")).pack(side="left")
         tk.Label(title_row, text="drag to reorder  ·  Ctrl+↑/↓  ·  top launches first", bg=CARD,
-                 fg="#5b6785", font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
+                 fg="#8a8a8a", font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
         # legend for the presence dots (right side)
         for state, label in reversed([("game", "in game"), ("online", "online")]):
             tk.Label(title_row, text=label, bg=CARD, fg=FG_DIM,
@@ -3190,12 +3348,12 @@ class App(tk.Tk):
         frame.pack(fill="both", expand=True, padx=px(4), pady=(px(0), px(6)))
         self.tree = ttk.Treeview(frame, columns=cols, show="tree headings", selectmode="extended",
                                  cursor="hand2")  # rows can be grabbed and dragged
-        self.tree.heading("#0", text="ONLINE", anchor="w")
+        self.tree.heading("#0", text="Online", anchor="w")
         self.tree.column("#0", width=px(70), minwidth=px(70), stretch=False)
-        for c, text, w, anchor in [("on", "", 40, "center"), ("name", "ACCOUNT", 160, "w"),
-                                   ("game", "GAME", 210, "w"), ("server", "SERVER", 120, "w"),
-                                   ("status", "STATUS", 300, "w"),
-                                   ("runtime", "RUNTIME", 90, "center"),
+        for c, text, w, anchor in [("on", "", 40, "center"), ("name", "Username", 160, "w"),
+                                   ("game", "Game", 210, "w"), ("server", "Server", 120, "w"),
+                                   ("status", "Status", 300, "w"),
+                                   ("runtime", "Runtime", 90, "center"),
                                    ("pid", "PID", 70, "center")]:
             self.tree.heading(c, text=text, anchor=anchor)
             self.tree.column(c, width=px(w), anchor=anchor, stretch=(c in ("game", "status")))
@@ -3392,7 +3550,7 @@ class App(tk.Tk):
         title = tk.Label(hdr, text="✦ ACTIVITY", bg=CARD, fg=ACCENT_HOVER, font=(FONT, 9, "bold"),
                          cursor="hand2")
         title.pack(side="left", padx=(px(4), 0))
-        self.log_count = tk.Label(hdr, text="", bg=CARD, fg="#5b6785", font=(FONT, 8))
+        self.log_count = tk.Label(hdr, text="", bg=CARD, fg="#8a8a8a", font=(FONT, 8))
         self.log_count.pack(side="left", padx=(px(8), 0))
         for w in (self.log_arrow, title):
             w.bind("<Button-1>", lambda e: self.toggle_log_panel())
@@ -3407,7 +3565,7 @@ class App(tk.Tk):
         self.log_search = tk.Entry(sw, bg=FIELD, fg=FG, insertbackground=FG, relief="flat", bd=0,
                                    font=(FONT, 9), width=22)
         self.log_search.pack(side="left", padx=(px(4), px(6)), pady=px(3))
-        hint = tk.Label(sw, text="Search Events…", bg=FIELD, fg="#5b6785", font=(FONT, 9))
+        hint = tk.Label(sw, text="Search Events…", bg=FIELD, fg="#8a8a8a", font=(FONT, 9))
 
         def placeholder(_e=None):
             if self.log_search.get() or self.log_search == self.focus_get():
@@ -3445,7 +3603,7 @@ class App(tk.Tk):
         wrap = self.log_wrap = tk.Frame(card, bg=CARD)
         wrap.pack(fill="x", padx=px(2), pady=(px(0), px(6)))
         box = self.log_box = tk.Text(wrap, height=8, state="disabled", font=self.LOG_FONT,
-                                     bg=CARD, fg="#e6e9f5", insertbackground=FG, relief="flat",
+                                     bg=CARD, fg="#e6e6e6", insertbackground=FG, relief="flat",
                                      bd=0, highlightthickness=0, selectbackground=SELECT,
                                      padx=px(10), pady=px(4), wrap="word", cursor="arrow")
         sb = ttk.Scrollbar(wrap, orient="vertical", command=box.yview)
@@ -3455,11 +3613,11 @@ class App(tk.Tk):
         import tkinter.font as tkfont
         indent = tkfont.Font(font=self.LOG_FONT).measure("00:00:00  ● WARNING  ")
         box.tag_configure("line", lmargin2=indent)  # wrapped text lines up under the message
-        box.tag_configure("time", foreground="#6b7a9e")
+        box.tag_configure("time", foreground="#8a8a8a")
         box.tag_configure("name", foreground=CYAN, font=("Cascadia Mono", 9, "bold"))
-        box.tag_configure("msg", foreground="#e6e9f5")
-        box.tag_configure("day", foreground="#5b6785", justify="center")
-        box.tag_configure("match", background="#4c3a8a")
+        box.tag_configure("msg", foreground="#e6e6e6")
+        box.tag_configure("day", foreground="#8a8a8a", justify="center")
+        box.tag_configure("match", background="#264f78")
         box.tag_configure("flash", background=BTN_HOVER)
         for lv, (_, color) in LOG_LEVELS.items():
             box.tag_configure("lv_" + lv, foreground=color)
@@ -3613,7 +3771,7 @@ class App(tk.Tk):
         box.tag_add("flash", f"{line}.0", f"{line}.end")
         self.after(600, lambda: box.tag_remove("flash", "1.0", "end"))
         self.log_count.configure(text="Copied ✓", fg=GREEN)
-        self.after(1500, lambda: (self.log_count.configure(fg="#5b6785"), self.update_log_count()))
+        self.after(1500, lambda: (self.log_count.configure(fg="#8a8a8a"), self.update_log_count()))
 
     def log_menu(self, event):
         line, e = self.log_entry_at(event)
@@ -3730,11 +3888,11 @@ class App(tk.Tk):
         return img
 
     def make_checkbox(self, checked):
-        """Checkbox image: dark box, or violet box with a white checkmark."""
+        """Checkbox image: white box, or blue box with a white checkmark."""
         n = px(16)
         if BUBBLY:  # smooth rounded box + checkmark
             ss = 4
-            fill, edge = (ACCENT, ACCENT_HOVER) if checked else (FIELD, "#4a5a80")
+            fill, edge = (ACCENT, ACCENT) if checked else ("#f3f3f3", "#858585")
             img = _PILImage.new("RGBA", (n * ss, n * ss), (0, 0, 0, 0))
             d = _PILDraw.Draw(img)
             d.rounded_rectangle((0, 0, n * ss - 1, n * ss - 1), radius=n * ss * 0.32,
@@ -3744,7 +3902,7 @@ class App(tk.Tk):
                        fill="#ffffff", width=max(ss, round(n * ss / 8)), joint="curve")
             return _PILTk.PhotoImage(img.resize((n, n), _PILImage.LANCZOS))
         img = tk.PhotoImage(width=n, height=n)
-        fill, edge = (ACCENT, ACCENT_HOVER) if checked else (FIELD, "#4a5a80")
+        fill, edge = (ACCENT, ACCENT) if checked else ("#f3f3f3", "#858585")
         img.put(fill, to=(0, 0, n, n))
         for i in range(n):  # 1px border
             for x, y in ((i, 0), (i, n - 1), (0, i), (n - 1, i)):
@@ -3763,6 +3921,42 @@ class App(tk.Tk):
                             if 0 < xi < n - 1 and 0 < yi < n - 1:
                                 img.put("#ffffff", (xi, yi))
         return img
+
+    def make_radio(self, checked):
+        """Radio image: white circle, or blue circle with a white dot. Without Pillow the
+        checkbox squares stand in."""
+        if not _PILImage:
+            return self.make_checkbox(checked)
+        n, ss = px(16), 4
+        img = _PILImage.new("RGBA", (n * ss, n * ss), (0, 0, 0, 0))
+        d = _PILDraw.Draw(img)
+        fill, edge = (ACCENT, ACCENT) if checked else ("#f3f3f3", "#858585")
+        d.ellipse((0, 0, n * ss - 1, n * ss - 1), fill=fill, outline=edge, width=ss)
+        if checked:
+            k = n * ss * 0.3
+            d.ellipse((k, k, n * ss - 1 - k, n * ss - 1 - k), fill="#ffffff")
+        return _PILTk.PhotoImage(img.resize((n, n), _PILImage.LANCZOS))
+
+    def style_indicators(self):
+        """ttk checkboxes and radio buttons (Edit account, Settings...) draw the same boxes
+        as the home screen, instead of Tk's tiny built-in ones."""
+        s = ttk.Style(self)
+
+        def spaced(img):  # the same image with clear space on its right, before the text
+            out = tk.PhotoImage(width=img.width() + px(8), height=img.height())
+            out.tk.call(out, "copy", img)
+            return out
+
+        self.indicator_imgs = [spaced(i) for i in (self.box_off, self.box_on,
+                                                   self.make_radio(False), self.make_radio(True))]
+        c_off, c_on, r_off, r_on = self.indicator_imgs
+        s.element_create("NI.check", "image", c_off, ("selected", c_on), sticky="")
+        s.element_create("NI.radio", "image", r_off, ("selected", r_on), sticky="")
+        for style, kind in (("TCheckbutton", "Checkbutton"), ("TRadiobutton", "Radiobutton")):
+            s.layout(style, [(f"{kind}.padding", {"sticky": "nswe", "children": [
+                ("NI.check" if kind == "Checkbutton" else "NI.radio", {"side": "left", "sticky": ""}),
+                (f"{kind}.label", {"side": "left", "sticky": "nswe"})]})])
+            s.configure(style, font=(FONT, 10), padding=(0, px(2)))
 
     def presence_dot(self, acc_id):
         return self.dots[self.presence.get(acc_id, "offline")]
@@ -3944,11 +4138,11 @@ class App(tk.Tk):
             anchor="w", pady=(px(10), px(4)))
         t_outer, t_card = make_card(body)
         t_outer.pack(fill="both", expand=True)
-        cols = [("name", "ACCOUNT", 150, "w"), ("session", "SESSION", 80, "center"),
-                ("play", "TODAY", 80, "center"), ("ok", "REJOINS", 70, "center"),
-                ("fail", "FAILED", 65, "center"), ("uptime", "UPTIME", 70, "center"),
-                ("last", "LAST DISCONNECT", 150, "center"), ("longest", "LONGEST", 80, "center"),
-                ("rec", "AVG RECOVERY", 125, "center")]
+        cols = [("name", "Username", 150, "w"), ("session", "Session", 80, "center"),
+                ("play", "Today", 80, "center"), ("ok", "Rejoins", 70, "center"),
+                ("fail", "Failed", 65, "center"), ("uptime", "Uptime", 70, "center"),
+                ("last", "Last Disconnect", 150, "center"), ("longest", "Longest", 80, "center"),
+                ("rec", "Avg Recovery", 125, "center")]
         tree = ttk.Treeview(t_card, columns=[c[0] for c in cols], show="headings", height=8,
                             selectmode="none")
         for c, text, w, anchor in cols:
@@ -4195,6 +4389,16 @@ class App(tk.Tk):
                                           f"({MIN_LAUNCH_GAP} minimum).",
             self.delay, MIN_LAUNCH_GAP, 120, self.save_delay)
 
+        ttk.Label(body, text="🧩  Roblox Version").grid(row=4, column=0, sticky="w", pady=(px(8), 0))
+        ver = tk.StringVar(value=self.cfg["settings"].get("roblox_version", "newest"))
+        pick = ttk.Frame(body)
+        pick.grid(row=4, column=1, sticky="e", padx=(px(16), 0), pady=(px(8), 0))
+        for text, value in (("Newest", "newest"), ("Previous", "previous")):
+            ttk.Radiobutton(pick, text=text, variable=ver, value=value,
+                            command=lambda: self.set_roblox_version(ver.get())).pack(side="left", padx=(px(6), 0))
+        ttk.Label(body, text="Previous runs the version before the newest, for every account.",
+                  foreground=FG_DIM, font=(FONT, 8)).grid(row=5, column=0, columnspan=2, sticky="w")
+
         bub = tk.Label(body, text="  ✨ Bubbly Look", font=(FONT, 9), bg=BG, fg=FG, compound="left",
                        image=self.box_on if self.bubbly_var.get() else self.box_off, cursor="hand2")
         bub.grid(row=6, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
@@ -4205,7 +4409,7 @@ class App(tk.Tk):
             self.bubbly_var.set(not self.bubbly_var.get())
             bub.configure(image=self.box_on if self.bubbly_var.get() else self.box_off)
             with self.lock:
-                self.cfg["bubbly"] = self.bubbly_var.get()
+                self.cfg["rounded"] = self.bubbly_var.get()
             self.persist()
 
         bub.bind("<Button-1>", flip_bubbly)
@@ -4273,6 +4477,29 @@ class App(tk.Tk):
         x = self.winfo_rootx() + self.winfo_width() - win.winfo_reqwidth() - px(20)
         y = self.winfo_rooty() + self.winfo_height() - win.winfo_reqheight() - px(60)
         win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+
+    def keep_roblox_versions(self):
+        """Every 10 minutes: save a copy of a newly installed Roblox version, so it's still
+        there for Roblox Version -> Previous after Roblox updates and deletes it."""
+        while True:
+            try:
+                for label in save_installed_versions():
+                    self.post("log", f"Saved a copy of Roblox {label} (for Roblox Version: Previous).", None)
+            except Exception:
+                pass
+            time.sleep(600)
+
+    def set_roblox_version(self, choice):
+        with self.lock:
+            self.cfg["settings"]["roblox_version"] = choice
+        self.persist()
+        if choice == "previous":
+            prev = previous_version()
+            self.write_log(f"New launches will use the previous Roblox version ({version_label(prev)})."
+                           if prev else "No previous Roblox version is saved yet, so launches stay on "
+                           "the newest until Roblox updates (NeverIdle saves the old one then).")
+        else:
+            self.write_log("New launches will use the newest Roblox version.")
 
     def save_delay(self):
         try:
@@ -4444,7 +4671,8 @@ class App(tk.Tk):
             return
         with self.lock:
             accs = [dict(self.find(i)) for i in sel]
-        gap = self.get_settings()["seconds_between_launches"]
+        settings = self.get_settings()
+        gap = settings["seconds_between_launches"]
         self.write_log(f"Launching {len(accs)} selected account(s).")
 
         stop = self.oneshot_stop = threading.Event()
@@ -4455,8 +4683,8 @@ class App(tk.Tk):
                     return
                 started = time.time()
                 try:
-                    quick_launch(acc)
-                    self.post("log", "Launched.", acc["name"])
+                    note = quick_launch(acc, settings)
+                    self.post("log", f"Launched {note}." if note else "Launched.", acc["name"])
                 except Exception as e:
                     self.post("log", f"Couldn't launch: {e}", acc["name"])
                 if n < len(accs) - 1 and stop.wait(max(0, gap - (time.time() - started))):
