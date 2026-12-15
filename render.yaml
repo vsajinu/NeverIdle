@@ -1,0 +1,15 @@
+# Render Blueprint: deploys the NeverIdle Remote server (remote/relay.py) on Render's free plan.
+# Render dashboard -> New -> Blueprint -> pick this repo -> Apply.
+services:
+  - type: web
+    name: neveridle-remote
+    runtime: python
+    plan: free
+    rootDir: remote
+    buildCommand: pip install -r requirements.txt
+    startCommand: python relay.py
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8

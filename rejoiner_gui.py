@@ -22,7 +22,6 @@ import collections
 import ctypes
 import hashlib
 import hmac
-import ipaddress
 import json
 import os
 import queue
@@ -36,7 +35,6 @@ import sys
 import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -316,7 +314,7 @@ class DarkMenu:
 APP_ID = "NeverIdle.App"  # Windows taskbar identity (groups and pins the app; the installer's
 # shortcuts carry the same id). Changing it makes Windows forget icons it cached for the old one.
 APP_ICON = RES / "logo.ico"        # window, taskbar and pinned icon
-APP_LOGO = RES / "logo-icon.png"   # same logo as an image (phone page icon, setup wizard)
+APP_LOGO = RES / "logo-icon.png"   # same logo as an image (setup wizard)
 
 
 def launch_command(minimized=False):
@@ -517,7 +515,7 @@ class ActivityLog:
     def __init__(self):
         self.entries = []
         self.next_id = 1
-        self.cleared = 0  # bumped by clear(), so the phone page knows to start over
+        self.cleared = 0  # bumped by clear(), so the Remote page knows to start over
         # Every launch starts with an empty log. The app also clears it when you quit, but
         # this catches a crash, Task Manager or a Windows shutdown that skipped that.
         self.clear()
@@ -623,63 +621,11 @@ def apply_theme(root):
           lightcolor=[("active", "#606060")], darkcolor=[("active", "#606060")])
 
 
-# ================================================================ bubbly look
-# Rounded, pill-shaped buttons and soft rounded cards. Needs Pillow (for smooth,
-# anti-aliased curves). Off by default ("rounded" in config.json): the app uses the flat
-# square look. Toggle it with "✨ Bubbly Look" in Settings.
+# Pillow draws the smooth icons (gear, chart). Optional: without it they fall back.
 try:
     from PIL import Image as _PILImage, ImageDraw as _PILDraw, ImageTk as _PILTk
 except ImportError:
     _PILImage = None
-
-BUBBLY = False  # set at startup from config
-
-
-def rounded_image(w, h, r, fill, outline=None, width=1, ss=4):
-    """Smooth rounded rectangle as a Tk image (drawn 4x bigger, then scaled down)."""
-    img = _PILImage.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
-    _PILDraw.Draw(img).rounded_rectangle(
-        (0, 0, w * ss - 1, h * ss - 1), radius=r * ss, fill=fill,
-        outline=outline, width=width * ss if outline else 0)
-    return _PILTk.PhotoImage(img.resize((w, h), _PILImage.LANCZOS))
-
-
-def apply_bubbly(root):
-    """Swap the flat button look for pill-shaped buttons."""
-    global BUBBLY
-    BUBBLY = True
-    s = ttk.Style(root)
-    r = px(13)
-    size = 2 * r + 4
-    keep = root._bubble_imgs = []
-
-    def pill(name, fill, hover, pressed, edge, hover_edge, disabled=BG, disabled_edge=BORDER, outside=BG):
-        imgs = [rounded_image(size, size, r, c, e, px(1)) for c, e in
-                ((fill, edge), (hover, hover_edge), (pressed, hover_edge), (disabled, disabled_edge))]
-        keep.extend(imgs)
-        s.element_create(f"{name}.pill", "image", imgs[0],
-                         ("disabled", imgs[3]), ("pressed", imgs[2]), ("active", imgs[1]),
-                         border=r, padding=(px(2), px(1)), sticky="nsew")
-        s.layout(name, [(f"{name}.pill", {"sticky": "nsew", "children": [
-            ("Button.padding", {"sticky": "nsew", "children": [
-                ("Button.label", {"sticky": "nsew"})]})]})])
-        # corners outside the pill show the window colour, not a square
-        s.configure(name, background=outside, padding=(px(8), px(4)))
-        s.map(name, background=[("disabled", outside), ("pressed", outside), ("active", outside)])
-
-    pill("TButton", BTN, BTN_HOVER, SELECT, BORDER, ACCENT)
-    pill("Card.TButton", BTN, BTN_HOVER, SELECT, BORDER, ACCENT, CARD, BORDER, outside=CARD)  # on a panel
-    pill("Accent.TButton", ACCENT, ACCENT_HOVER, PINK, ACCENT_HOVER, "#9cc9f0", BTN, BORDER)
-    pill("Danger.TButton", "#3a1626", "#5a1e3a", PINK, PINK, "#f9a8d4", BTN, BORDER)
-    pill("CardDanger.TButton", "#3a1626", "#5a1e3a", PINK, PINK, "#f9a8d4", BTN, BORDER, outside=CARD)
-    s.configure("Accent.TButton", padding=(px(14), px(4)))
-    s.configure("Danger.TButton", padding=(px(14), px(4)))
-    # comfier list
-    s.configure("Treeview", rowheight=px(34))
-    # slim rounded-looking scrollbar
-    s.configure("Vertical.TScrollbar", gripcount=0, arrowsize=px(10), width=px(10),
-                background=BTN_HOVER, troughcolor=CARD, bordercolor=CARD,
-                lightcolor=BTN_HOVER, darkcolor=BTN_HOVER)
 
 
 def gear_image(size, color=FG):
@@ -735,43 +681,10 @@ def stats_image(size, color=FG):
 
 
 def make_card(parent):
-    """A card panel. Returns (outer, inner): pack/grid the outer one, put content in
-    the inner one. Bubbly: soft rounded corners; classic: square with a thin border."""
-    if not BUBBLY:
-        f = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=EDGE)
-        return f, f
-    # Plain frame + 4 pre-drawn corner pieces + thin border strips, all pinned with
-    # place(): resizing only moves them, nothing is ever redrawn (that was the lag).
-    r, line = px(18), px(1)
-    corners = _card_corners(parent.winfo_toplevel(), r, line)
-    outer = tk.Frame(parent, bg=CARD, bd=0, highlightthickness=0)
-    for kw in ({"x": 0, "y": 0, "relwidth": 1, "height": line},
-               {"x": 0, "rely": 1, "y": -line, "relwidth": 1, "height": line},
-               {"x": 0, "y": 0, "width": line, "relheight": 1},
-               {"relx": 1, "x": -line, "y": 0, "width": line, "relheight": 1}):
-        tk.Frame(outer, bg=BORDER, bd=0, highlightthickness=0).place(**kw)
-    for img, (relx, rely, anchor) in zip(corners, ((0, 0, "nw"), (1, 0, "ne"),
-                                                    (0, 1, "sw"), (1, 1, "se"))):
-        tk.Label(outer, image=img, bg=BG, bd=0, highlightthickness=0).place(
-            relx=relx, rely=rely, anchor=anchor)
-    inner = tk.Frame(outer, bg=CARD)  # made last, so it sits above the corner pieces
-    pad = px(7)  # keeps the square inner frame clear of the rounded corners
-    inner.pack(fill="both", expand=True, padx=pad, pady=pad)
-    return outer, inner
-
-
-def _card_corners(root, r, line):
-    """The 4 rounded corner pieces (nw, ne, sw, se) of a card, drawn once and cached."""
-    cache = root.__dict__.setdefault("_card_corner_cache", {})
-    if (r, line) not in cache:
-        full = _PILImage.new("RGBA", (2 * r * 4, 2 * r * 4), (0, 0, 0, 0))
-        _PILDraw.Draw(full).rounded_rectangle(
-            (0, 0, 2 * r * 4 - 1, 2 * r * 4 - 1), radius=r * 4, fill=CARD,
-            outline=BORDER, width=line * 4)
-        full = full.resize((2 * r, 2 * r), _PILImage.LANCZOS)
-        cache[(r, line)] = [_PILTk.PhotoImage(full.crop(box)) for box in
-                            ((0, 0, r, r), (r, 0, 2 * r, r), (0, r, r, 2 * r), (r, r, 2 * r, 2 * r))]
-    return cache[(r, line)]
+    """A card panel: square with a thin border. Returns (outer, inner) - the same frame
+    twice, kept as a pair so callers don't change."""
+    f = tk.Frame(parent, bg=CARD, highlightthickness=1, highlightbackground=EDGE)
+    return f, f
 
 
 # ======================================================================= config
@@ -868,20 +781,31 @@ def load_config():
         "accounts": accounts,
         "hide_usernames": bool(cfg.get("hide_usernames", False)),
         "log_collapsed": bool(cfg.get("log_collapsed", False)),
-        "rounded": bool(cfg.get("rounded", False)),  # was "bubbly" (on by default)
         "onboarded": bool(cfg.get("onboarded", False)),  # the first-run setup wizard was done
         "game_names": dict(cfg.get("game_names", {})),  # place id -> game name (cache)
         # main window size/position ("WxH+X+Y") and whether it was maximized, at last close
         "window": {k: v for k, v in dict(cfg.get("window") or {}).items()
                    if k in ("geometry", "zoomed")},
-        # phone view: off by default, home network / Tailscale only, locked behind a random
-        # key; controlling from the phone has to be turned on separately
-        "web": {"enabled": False, "port": 8765, "control": False, **cfg.get("web", {}),
-                "key": cfg.get("web", {}).get("key") or secrets.token_urlsafe(16)},
+        # Remote: off by default. token = proves to the relay this PC owns its room;
+        # devices = paired phones, each with its own key and role (view / control).
+        "web": remote_cfg(cfg.get("web", {})),
     }
     if plain_found:
         save_config(result)  # encrypt cookies left in plain text by older versions
     return result
+
+
+def remote_cfg(w):
+    w = dict(w or {})
+    devices = [{"id": str(d["id"]), "name": str(d.get("name") or "Device"), "key": str(d["key"]),
+                "role": "control" if d.get("role") == "control" else "view",
+                "added": float(d.get("added") or 0)}
+               for d in w.get("devices") or [] if isinstance(d, dict) and d.get("id") and d.get("key")]
+    out = {"enabled": bool(w.get("enabled", False)),
+           "token": w.get("token") or secrets.token_urlsafe(32), "devices": devices}
+    if w.get("relay"):
+        out["relay"] = str(w["relay"])
+    return out  # the old Wi-Fi view's "port", "key" and "control" are dropped
 
 
 def save_config(cfg):
@@ -1591,398 +1515,83 @@ def remove_browser_profile(acc_id):
     shutil.rmtree(BROWSER_DIR / acc_id, ignore_errors=True)
 
 
-# ===================================================================== phone view
-def lan_ip():
-    """This PC's address on the local network (no packets are actually sent)."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        s.connect(("10.255.255.255", 1))
-        return s.getsockname()[0]
-    except OSError:
-        return "127.0.0.1"
-    finally:
-        s.close()
-
-
-def tailscale_ip():
-    """This PC's Tailscale address (100.64.0.0/10), or None if Tailscale isn't connected.
-    Lets the phone view work away from home: the phone just needs Tailscale too."""
-    found = None
-    try:
-        for name, addrs in psutil.net_if_addrs().items():
-            for a in addrs:
-                if a.family != socket.AF_INET:
-                    continue
-                parts = a.address.split(".")
-                if parts[0] == "100" and 64 <= int(parts[1]) <= 127:
-                    if "tailscale" in name.lower():
-                        return a.address
-                    found = found or a.address
-    except (OSError, ValueError, IndexError):
-        pass
-    return found
-
-
-WEB_PAGE = """<!DOCTYPE html>
-<html lang="en"><head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#292929">
-<title>NeverIdle</title>
-<meta name="apple-mobile-web-app-title" content="NeverIdle">
-<link rel="icon" type="image/png" href="/icon.png">
-<link rel="apple-touch-icon" href="/icon.png">
-<style>
-  /* same colors and flat square look as the desktop app */
-  :root { --bg:#292929; --card:#1e1f28; --field:#3a3a3a; --row:#2c2d38; --edge:#828790; --border:#0d0d0d;
-          --hover:#3a3a3a; --fg:#ffffff; --dim:#a0a0a0; --faint:#8a8a8a; --good:#6fd08c; --warn:#fbbf24;
-          --bad:#ff6b6b; --red:#f87171; --cyan:#22d3ee; --blue:#60a5fa; --accent:#4ca0e8; --select:#0078d4; }
-  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  html, body { height:100%; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif;
-         height:100vh; height:100dvh; overflow:hidden; display:flex; flex-direction:column;
-         padding:calc(6px + env(safe-area-inset-top)) 10px calc(8px + env(safe-area-inset-bottom)); }
-  header { display:flex; align-items:center; gap:10px; padding:4px 2px 8px; flex:none; }
-  header img { width:30px; height:30px; border-radius:6px; }
-  header h1 { font-size:17px; margin:0; flex:1; }
-  .pill { font-size:12px; font-weight:700; padding:4px 11px; background:var(--bg);
-          border:1px solid var(--border); color:var(--dim); white-space:nowrap; }
-  .pill.live { color:var(--good); }
-  .tabs { display:flex; gap:6px; flex:none; margin-bottom:8px; }
-  .tabs button { flex:1; font-family:inherit; font-size:14px; color:var(--fg); background:var(--bg);
-                 border:1px solid var(--border); border-radius:0; padding:8px 0; }
-  .tabs button.on { background:var(--select); border-color:var(--select); }
-  .view { display:none; flex:1 1 0; min-height:0; flex-direction:column; gap:8px; }
-  .view.on { display:flex; }
-  .card { background:var(--card); border:1px solid var(--edge); padding:10px 12px;
-          display:flex; flex-direction:column; min-height:0; }
-  .title { display:flex; align-items:center; gap:8px; font-size:11px; font-weight:700; letter-spacing:.06em;
-           color:var(--faint); margin-bottom:6px; flex:none; }
-  .title .sub { color:var(--faint); font-weight:400; letter-spacing:0; }
-  .scroll { overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; min-height:0; }
-  /* accounts: like the desktop list, a white header bar edge to edge, no title */
-  #accCard { flex:0 1 auto; max-height:46%; padding:0; }
-  .thead, .acc .top { display:flex; align-items:center; gap:10px; }
-  .thead { background:#fff; color:#000; font-size:13px; padding:7px 12px; flex:none; }
-  .thead .n, .acc .n { flex:1; min-width:0; }
-  .thead .rt, .acc .rt { width:60px; text-align:right; }
-  .thead .on, .acc .on { width:48px; display:flex; justify-content:center; }
-  .acc { padding:8px 12px; border-top:1px solid var(--row); }
-  .acc:first-child { border-top:0; }
-  .acc .n { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .acc .n.off { color:var(--faint); }
-  .acc .ck { color:var(--dim); font-weight:400; margin-left:8px; }
-  .acc .rt { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
-  .acc .meta { color:var(--dim); font-size:12px; margin:2px 0 0; }
-  .acc .meta.good { color:var(--good); } .acc .meta.warn { color:var(--warn); }
-  .acc .meta.bad { color:var(--bad); }
-  .dot { width:10px; height:10px; border-radius:50%; flex:none; background:transparent; }
-  .dot.game { background:#22c55e; } .dot.online { background:#3b82f6; }
-  .good { color:var(--good); } .warn { color:var(--warn); } .bad { color:var(--bad); } .idle { color:var(--dim); }
-  #logCard { flex:1 1 0; }
-  /* search gets its own full-width row; the filters sit in a row under it */
-  .tools { display:flex; flex-wrap:wrap; gap:6px; flex:none; margin-bottom:6px; }
-  .tools input, .tools select { min-width:0; font-family:inherit; color:var(--fg); background:var(--field);
-          border:1px solid var(--field); border-radius:0; outline:none; }
-  .tools input { flex:1 1 100%; font-size:16px; padding:8px 12px; }  /* 16px: no iPhone zoom */
-  .tools input::placeholder { color:var(--faint); }
-  .tools input:focus { border-color:var(--select); }
-  .tools select { flex:1 1 auto; font-size:13px; padding:6px 10px; text-overflow:ellipsis; }
-  .chip { font-family:inherit; font-size:13px; color:var(--fg); background:var(--bg); border:1px solid var(--border);
-          border-radius:0; padding:6px 14px; white-space:nowrap; }
-  .chip:active { background:var(--hover); }
-  #log { flex:1; font:11.5px/1.55 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
-  #log .l { padding:2px 0 2px 2px; word-break:break-word; }
-  #log .l:active { background:var(--select); }
-  #log .t { color:var(--faint); } #log .nm { color:var(--cyan); font-weight:700; }
-  #log .day { color:var(--faint); text-align:center; margin:6px 0 2px; font-size:11px; }
-  .lv-success { color:#34d399; } .lv-info { color:var(--blue); } .lv-warning { color:var(--warn); }
-  .lv-error { color:var(--red); } .lv-retry { color:var(--accent); } .m-error { color:#fca5a5; }
-  mark { background:#264f78; color:inherit; }
-  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; flex:none; }
-  .stat { background:var(--card); border:1px solid var(--edge); padding:10px 12px; }
-  .stat .v { font-size:21px; font-weight:800; }
-  .stat .k { font-size:12px; margin-top:1px; } .stat .s { font-size:11px; color:var(--dim); }
-  .c-accent { color:var(--accent); } .c-cyan { color:var(--cyan); } .c-good { color:#34d399; }
-  .c-bad { color:var(--bad); } .c-warn { color:var(--warn); }
-  .srow { padding:8px 2px; border-top:1px solid var(--row); font-size:12.5px; }
-  .srow:first-child { border-top:0; } .srow b { display:block; margin-bottom:3px; }
-  .srow span { display:inline-block; margin-right:12px; color:var(--dim); } .srow span i { font-style:normal; color:var(--fg); }
-  #bar { color:var(--dim); font-size:12px; flex:none; padding:6px 2px 0; display:flex; gap:6px; align-items:center; }
-  #bar .d { color:var(--dim); } #bar.live .d { color:var(--good); } #bar.live { color:var(--fg); }
-  .empty { color:var(--dim); padding:10px 4px; }
-  #msg { color:#fff; background:#3a2020; border:1px solid var(--bad); padding:8px 10px;
-         margin-bottom:8px; display:none; flex:none; font-size:13px; }
-  .ctl { display:none; gap:6px; flex:none; }
-  body.control .ctl { display:flex; }
-  .ctlonly { display:none; } body.control .ctlonly { display:inline-block; }
-  /* flat square buttons: window-coloured, thin dark edge; Start / Stop only colour their text */
-  .btn { flex:1; font-family:inherit; font-size:14px; color:var(--fg); background:var(--bg);
-         border:1px solid var(--border); border-radius:0; padding:9px 4px; white-space:nowrap; }
-  .btn:active { background:var(--hover); }
-  .btn:disabled { color:var(--dim); }
-  .btn.go { color:var(--good); font-weight:700; }
-  .btn.halt { color:var(--bad); font-weight:700; }
-  .btn.danger { color:var(--bad); }
-  .acc.can { cursor:pointer; }
-  .acc.open { background:var(--row); }
-  .acts { display:flex; gap:6px; margin:8px 0 2px; }
-  .acts .btn { padding:7px 4px; font-size:13px; }
-  #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%);
-           background:var(--select); color:#fff; font-weight:700; padding:7px 14px;
-           opacity:0; transition:opacity .2s; pointer-events:none; }
-</style></head>
-<body>
-<header><img src="/icon.png" alt=""><h1>NeverIdle</h1><span id="state" class="pill">…</span></header>
-<div id="msg"></div>
-<div class="tabs"><button class="on" data-v="home">Home</button><button data-v="stats">Stats</button></div>
-
-<div class="view on" id="v-home">
-  <div class="ctl">
-    <button class="btn go" id="run">▶ Start</button>
-    <button class="btn" id="rjall">↻ Rejoin All</button>
-    <button class="btn danger" id="clall">✕ Close All</button>
-  </div>
-  <div class="card" id="accCard">
-    <div class="thead"><span class="n">Username · Game</span><span class="rt">Runtime</span><span class="on">Online</span></div>
-    <div class="scroll" id="accs"><div class="empty">Loading…</div></div>
-  </div>
-  <div class="card" id="logCard">
-    <div class="title">✦ ACTIVITY <span class="sub" id="logcnt"></span></div>
-    <div class="tools">
-      <input id="q" type="search" placeholder="Search Events…" autocomplete="off">
-      <select id="who"><option value="*">All Accounts</option></select>
-      <button class="chip ctlonly" id="clr">Clear</button>
-    </div>
-    <div class="scroll" id="log"><div class="empty">No activity yet.</div></div>
-  </div>
-</div>
-
-<div class="view" id="v-stats">
-  <div class="scroll" style="display:flex;flex-direction:column;gap:8px">
-    <div class="title" style="margin:2px 2px 0">✦ STATISTICS <span class="sub">today · longest and last disconnect: all time</span></div>
-    <div class="grid" id="stats"></div>
-    <div class="card"><div class="title">✦ PER ACCOUNT</div><div id="srows"></div></div>
-  </div>
-</div>
-<div id="bar"><span class="d">●</span><span id="bartext">Connecting…</span></div>
-<div id="toast">Copied</div>
-
-<script>
-const BUILD = '__BUILD__';
-const q = new URLSearchParams(location.search);
-if (q.get('key')) { localStorage.rejoinKey = q.get('key'); history.replaceState(null, '', location.pathname + location.hash); }
-const key = localStorage.rejoinKey || '';
-const $ = id => document.getElementById(id);
-const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let since = 0, boot = '', cleared = '', failed = 0, logs = [], query = '', who = '*';
-
-document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
-  document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v));
-});
-$('q').oninput = () => { query = $('q').value.trim().toLowerCase(); renderLog(true); };
-$('who').onchange = () => { who = $('who').value; renderLog(true); };
-
-function matches(l) {
-  if (who !== '*' && l.name !== who) return false;
-  if (query && !(l.m + ' ' + l.name + ' ' + l.label).toLowerCase().includes(query)) return false;
-  return true;
-}
-function hl(text) {
-  const t = esc(text);
-  if (!query) return t;
-  const lo = t.toLowerCase(), qq = esc(query).toLowerCase();
-  let out = '', i = 0, j;
-  while ((j = lo.indexOf(qq, i)) !== -1) { out += t.slice(i, j) + '<mark>' + t.slice(j, j + qq.length) + '</mark>'; i = j + qq.length; }
-  return out + t.slice(i);
-}
-function line(l) {
-  const tag = l.label ? '● ' + l.label.padEnd(8, ' ') : ' '.repeat(10);   // plain lines: no dot or label
-  return `<div class="l" data-id="${l.id}"><span class="t">${l.time}</span> <span class="lv-${l.lv}">${tag}</span>` +
-         (l.name ? `<span class="nm">${hl(l.name)}</span>  ` : '') + `<span class="${l.lv === 'error' ? 'm-error' : ''}">${hl(l.m)}</span></div>`;
-}
-let lastDay = null;
-function renderLog(full) {
-  const box = $('log');
-  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
-  const shown = logs.filter(matches);
-  if (full) {
-    lastDay = null;
-    box.innerHTML = shown.length ? '' : '<div class="empty">' + (logs.length ? 'Nothing matches.' : 'No activity yet.') + '</div>';
-    box.insertAdjacentHTML('beforeend', shown.map(withDay).join(''));
-    box.scrollTop = box.scrollHeight;
-  }
-  const filtered = who !== '*' || query;
-  $('logcnt').textContent = filtered ? `${shown.length} of ${logs.length} events` : `${logs.length} events`;
-  return atBottom;
-}
-function withDay(l) {
-  let h = '';
-  if (l.day !== lastDay) { h = `<div class="day">──  ${esc(l.day)}  ──</div>`; lastDay = l.day; }
-  return h + line(l);
-}
-function addLogs(newLogs) {
-  const lastId = logs.length ? logs[logs.length - 1].id : 0;
-  newLogs = newLogs.filter(l => l.id > lastId);   // never show the same event twice
-  if (!newLogs.length) return;
-  const box = $('log'), atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
-  logs = logs.concat(newLogs).slice(-1000);
-  const add = newLogs.filter(matches);
-  if (add.length) {
-    if (box.querySelector('.empty')) { box.innerHTML = ''; lastDay = null; }
-    box.insertAdjacentHTML('beforeend', add.map(withDay).join(''));
-    if (atBottom) box.scrollTop = box.scrollHeight;
-  }
-  renderLog(false);
-}
-$('log').onclick = e => {           // tap a line to copy its message
-  const el = e.target.closest('.l'); if (!el) return;
-  const l = logs.find(x => String(x.id) === el.dataset.id); if (!l) return;
-  copy((l.name ? l.name + ': ' : '') + l.m);
-};
-let toastT;
-function toast(t) {
-  $('toast').textContent = t; $('toast').style.opacity = 1;
-  clearTimeout(toastT); toastT = setTimeout(() => $('toast').style.opacity = 0, 1400);
-}
-function copy(text) {
-  const done = () => toast('Copied');
-  if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(done); return; }
-  const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = 0;
-  document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) {} ta.remove();
-}
-
-let control = false, running = false, openAcc = null, accounts = [];
-function renderAccounts(d) {
-  accounts = d.accounts;
-  if (!accounts.some(a => a.id === openAcc)) openAcc = null;
-  $('accs').innerHTML = d.accounts.length ? d.accounts.map(a => `
-    <div class="acc${control ? ' can' : ''}${control && a.id === openAcc ? ' open' : ''}" data-id="${esc(a.id)}">
-      <div class="top"><span class="n ${a.enabled ? '' : 'off'}">${esc(a.name)}${a.enabled ? '<span class="ck">✓</span>' : ''}</span>
-      <span class="rt">${esc(a.runtime)}</span><span class="on"><span class="dot ${a.presence}"></span></span></div>
-      <div class="meta ${a.tag}">${esc(a.game)}${a.pid ? ' · PID ' + a.pid : ''}</div>` +
-      (control && a.id === openAcc ? `<div class="acts">
-        <button class="btn" data-cmd="rejoin"${a.enabled ? '' : ' disabled'}>↻ Rejoin</button>
-        <button class="btn" data-cmd="toggle">${a.enabled ? '⏸ Disable' : '▶ Enable'}</button>
-        <button class="btn danger" data-cmd="close">✕ Close</button></div>` : '') + `</div>`).join('')
-    : '<div class="empty">No accounts.</div>';
-  const names = d.accounts.map(a => a.name), sel = $('who');
-  const want = ['*', ...names, ''];
-  if ([...sel.options].map(o => o.value).join('|') !== want.join('|')) {
-    sel.innerHTML = '<option value="*">All Accounts</option>' + names.map(n => `<option>${esc(n)}</option>`).join('') +
-                    '<option value="">App Messages</option>';
-    sel.value = want.includes(who) ? who : '*'; who = sel.value;
-  }
-}
-function renderStats(d) {
-  $('stats').innerHTML = d.stats.map(s => `<div class="stat"><div class="v c-${s.color}">${esc(s.value)}</div>
-    <div class="k">${esc(s.label)}</div><div class="s">${esc(s.sub)}</div></div>`).join('');
-  $('srows').innerHTML = d.stats_rows.map(r => `<div class="srow"><b class="${r.in_game ? 'good' : 'idle'}">${esc(r.name)}</b>
-    <span>Session <i>${esc(r.session)}</i></span><span>Today <i>${esc(r.play)}</i></span>
-    <span>Rejoins <i>${r.ok}</i></span><span>Failed <i>${r.fail}</i></span><span>Uptime <i>${esc(r.uptime)}</i></span>
-    <span>Last drop <i>${esc(r.last)}</i></span><span>Longest <i>${esc(r.longest)}</i></span><span>Avg recovery <i>${esc(r.rec)}</i></span></div>`).join('');
-}
-
-function renderControls(d) {
-  control = !!d.control; running = d.running;
-  document.body.classList.toggle('control', control);
-  $('run').textContent = running ? '■ Stop' : '▶ Start';
-  $('run').className = 'btn ' + (running ? 'halt' : 'go');
-}
-let busy = false;
-async function send(cmd, id, label) {
-  if (busy) return; busy = true;
-  try {
-    const r = await fetch('/api/cmd', {method: 'POST', headers: {'X-Key': key, 'Content-Type': 'application/json'},
-                                       body: JSON.stringify({cmd, id: id || ''})});
-    const d = await r.json().catch(() => ({}));
-    toast(r.ok ? label : (d.error || "Didn't work"));
-  } catch (e) { toast("Can't reach the PC"); }
-  busy = false; tick();
-}
-const nameOf = id => (accounts.find(a => a.id === id) || {}).name || 'this account';
-$('run').onclick = () => running ? (confirm('Stop auto-rejoin?') && send('stop', '', 'Stopping…')) : send('start', '', 'Starting…');
-$('rjall').onclick = () => confirm('Rejoin every enabled account?') && send('rejoin_all', '', 'Rejoining all…');
-$('clall').onclick = () => confirm('Close ALL Roblox windows?' + (running ? ' Auto-rejoin will be stopped too.' : '')) &&
-                           send('close_all', '', 'Closing all…');
-$('clr').onclick = () => confirm('Clear all activity logs? This deletes the saved history on the PC too.') &&
-                         send('clear_logs', '', 'Logs cleared');
-$('accs').onclick = e => {
-  if (!control) return;
-  const acc = e.target.closest('.acc'); if (!acc) return;
-  const id = acc.dataset.id, b = e.target.closest('button[data-cmd]');
-  if (!b) { openAcc = openAcc === id ? null : id; renderAccounts({accounts}); return; }
-  const cmd = b.dataset.cmd, n = nameOf(id);
-  if (cmd === 'close' && !confirm(`Close ${n}'s Roblox window? It'll be disabled so it stays closed.`)) return;
-  send(cmd, id, {rejoin: 'Rejoining ' + n, toggle: 'Done', close: 'Closing ' + n}[cmd]);
-};
-
-let ticking = false;
-async function tick() {
-  if (ticking) return;   // one request at a time, or two answers both add the same events
-  ticking = true;
-  try {
-    const r = await fetch(`/api/state?since=${since}&boot=${boot}&cleared=${cleared}`, {headers: {'X-Key': key}, cache: 'no-store'});
-    if (r.status === 403) { showMsg('Wrong or missing key. Open the full link from the app (⚙ Settings → Phone view).'); return; }
-    if (!r.ok) throw new Error('bad response');
-    const d = await r.json();
-    if (d.build !== BUILD) { location.reload(); return; }   // the app was updated: load the new page
-    failed = 0; $('msg').style.display = 'none';
-    $('state').textContent = d.running ? '● LIVE' : '○ Idle';
-    $('state').className = 'pill' + (d.running ? ' live' : '');
-    $('bartext').textContent = d.bar; $('bar').className = d.running ? 'live' : '';
-    renderControls(d);
-    renderAccounts(d);
-    renderStats(d);
-    if (d.reset) { logs = []; renderLog(true); }
-    addLogs(d.logs);
-    since = d.last; boot = d.boot; cleared = String(d.cleared);
-  } catch (e) {
-    if (++failed >= 2) showMsg("Can't reach the PC. Is the app open, and is your phone on the same Wi-Fi or on Tailscale?");
-  } finally { ticking = false; }
-}
-function showMsg(t) { $('msg').textContent = t; $('msg').style.display = 'block'; }
-if (location.hash === '#stats') document.querySelector('[data-v=stats]').click();
-tick(); setInterval(tick, 2000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
-</script>
-</body></html>
-"""
-
-
-# This copy of the app's code: the phone page reloads itself when it changes (app updated).
-try:
-    BUILD = APP_VERSION if FROZEN else hashlib.sha1(Path(__file__).read_bytes()).hexdigest()[:12]
-except OSError:
-    BUILD = APP_VERSION
+# ========================================================================= remote
+# Remote: watch and control NeverIdle from a phone, anywhere. The app keeps one outgoing
+# WebSocket to the relay (remote/relay.py, hosted at REMOTE_RELAY), which also serves the
+# Remote page. Nothing listens on this PC. The page and the app encrypt everything with
+# AES-256-GCM with a key per paired device, agreed at pairing, so the relay can't read or
+# fake anything it passes along.
+REMOTE_RELAY = "https://neveridle-remote.onrender.com"  # where remote/relay.py runs ("relay" in config overrides)
+PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I to mix up
+PAIR_SECONDS = 120
 BOOT = secrets.token_hex(4)  # changes every time the app starts
-TAILSCALE_NET = ipaddress.ip_network("100.64.0.0/10")  # not "private" to Python, but Tailscale's
+
+
+def b64u(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def unb64u(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
 class WebView:
-    """Phone view: a live mirror of the app. It reads the very same data the app's own
-    screens use (account rows, statistics, activity log), so whatever the app shows, the
-    page shows too - and the page reloads itself when the app is updated. If "Allow control
-    from phone" is on, it can also start/stop auto-rejoin and rejoin, enable/disable or close
-    accounts; the app carries each command out on its own thread, like a button click.
-    Never sends cookies or private server links, and can't change accounts or settings."""
+    """Remote: a live mirror of the app on paired phones, through the relay. It reads the
+    very same data the app's own screens use (account rows, statistics, activity log).
+    Each paired device has its own key and role: View, or Control (start/stop auto-rejoin,
+    rejoin, enable/disable or close accounts; the app carries each command out on its own
+    thread, like a button click). Never sends cookies or private server links, and can't
+    change accounts or settings.
+
+    Pairing (see remote/relay.py): the PC opens an 8-character code; the phone that enters
+    it sends a commitment to its ECDH P-256 key, gets the PC's key, then reveals its own.
+    Both sides show a 6-digit check code and the user clicks Approve here."""
 
     COMMANDS = {"start", "stop", "rejoin_all", "close_all", "clear_logs", "rejoin", "toggle", "close"}
     NEEDS_ACCOUNT = {"rejoin", "toggle", "close"}
 
-    def __init__(self, app, port, key):
-        self.app, self.port, self.key = app, port, key
-        self.server = None
+    def __init__(self, app, relay, token):
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # pip install cryptography
+        self.AESGCM = AESGCM
+        self.app, self.relay = app, relay.rstrip("/")
+        self.token = token
+        self.room = hashlib.sha256(token.encode()).hexdigest()[:32]
+        self.stop_evt = threading.Event()
+        self.ws = None
+        self.connected = False
+        self.seen = {}  # command id -> time, so a replayed command does nothing
+        self.ciphers = {}  # device id -> (key, AESGCM)
+        self.last_seen = {}  # device id -> time it last asked for anything
+        self.pairing = None  # the open pairing, if any (see open_pairing)
 
-    def url(self, host=None):
-        return f"http://{host or lan_ip()}:{self.port}/?key={self.key}"
+    # ------------------------------------------------------------ helpers
+    def send(self, obj):
+        ws = self.ws
+        if ws is None or not self.connected:
+            return False
+        try:
+            ws.send(obj if isinstance(obj, str) else json.dumps(obj))  # websocket-client locks sends
+            return True
+        except Exception:
+            return False
 
-    def tailscale_url(self):
-        ip = tailscale_ip()
-        return self.url(ip) if ip else None
+    def device(self, dev_id):
+        with self.app.lock:
+            for d in self.app.cfg["web"]["devices"]:
+                if d["id"] == dev_id:
+                    return dict(d)
+        return None
 
-    def state(self, since, boot, cleared=""):
+    def cipher(self, dev):
+        c = self.ciphers.get(dev["id"])
+        if not c or c[0] != dev["key"]:
+            c = self.ciphers[dev["id"]] = (dev["key"], self.AESGCM(unb64u(dev["key"])))
+        return c[1]
+
+    def aad(self, dev_id, way):
+        return f"neveridle|{self.room}|{dev_id}|{way}".encode()
+
+    def state(self, since, boot, cleared="", control=False):
         app = self.app
         accounts = []
         for a in app.snapshot_accounts():
@@ -2001,104 +1610,229 @@ class WebView:
                  "time": time.strftime("%H:%M:%S", time.localtime(e["t"])), "lv": e["lv"],
                  "label": LOG_LEVELS.get(e["lv"], LOG_LEVELS["info"])[0],
                  "name": app.shown_name(e["n"]) or "", "m": e["m"]} for e in new]
-        return {"build": BUILD, "boot": BOOT, "reset": fresh, "running": app.engine is not None,
-                "control": app.cfg["web"].get("control", False), "cleared": app.activity.cleared,
+        return {"boot": BOOT, "reset": fresh, "running": app.engine is not None,
+                "control": control, "cleared": app.activity.cleared,
                 "bar": app.bar.cget("text"), "accounts": accounts,
                 "stats": [{"key": k, "label": label, "color": c, "value": summary[k][0], "sub": summary[k][1]}
                           for k, label, c in app.STATS_LABELS],
                 "stats_rows": per_account, "logs": logs,
                 "last": entries[-1]["id"] if entries else 0}
 
+    def handle(self, req, dev):
+        """One decrypted request from a paired device -> (status, body)."""
+        control = dev.get("role") == "control"
+        op = req.get("op")
+        if op == "state":
+            try:
+                since = int(req.get("since") or 0)
+            except (TypeError, ValueError):
+                since = 0
+            try:
+                return 200, self.state(since, str(req.get("boot", "")), str(req.get("cleared", "")), control)
+            except Exception:  # never kill the page over one bad read (no details: paths)
+                return 500, {"error": "the app couldn't read its state"}
+        if op != "cmd":
+            return 400, {"error": "unknown request"}
+        if not control:
+            return 403, {"error": "This device is View only. Give it Control in the app: ⚙ Settings → Remote → Devices."}
+        # a command must be fresh and new: the relay can't read one, but it could resend it
+        now, rid = time.time(), str(req.get("id", ""))
+        try:
+            ts = float(req.get("ts", 0))
+        except (TypeError, ValueError):
+            ts = 0
+        self.seen = {k: t for k, t in self.seen.items() if now - t < 900}
+        if abs(now - ts) > 600:
+            return 400, {"error": "Your phone's clock is off, so the PC ignored that."}
+        if not rid or rid in self.seen:
+            return 400, {"error": "already done"}
+        self.seen[rid] = now
+        cmd, acc_id = str(req.get("cmd", "")), str(req.get("acc", ""))
+        if cmd not in self.COMMANDS:
+            return 400, {"error": "unknown command"}
+        if cmd in self.NEEDS_ACCOUNT and not any(a["id"] == acc_id for a in self.app.snapshot_accounts()):
+            return 404, {"error": "no such account"}
+        self.app.post("web_cmd", cmd, acc_id, dev.get("name", "Remote"))  # done on the app's own thread
+        return 200, {"ok": True}
+
+    # ------------------------------------------------------------ pairing
+    def open_pairing(self):
+        """A new 8-character code, valid 120 s. Returns it. Sent to the relay now, or as
+        soon as the connection is up."""
+        code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
+        self.pairing = {"code": code, "until": time.time() + PAIR_SECONDS, "cid": None, "stage": "open"}
+        self.send({"pair_open": code})
+        return code
+
+    def close_pairing(self):
+        p, self.pairing = self.pairing, None
+        if p and p["stage"] in ("open", "joined"):
+            self.send({"pair_close": True})
+
+    def pair_send(self, p, obj):
+        self.send({"to": p["cid"], "d": "p." + b64u(json.dumps(obj).encode())})
+
+    def on_pair(self, cid, body):
+        """A pairing frame from the phone that entered our code."""
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        p = self.pairing
+        if not p or p["cid"] != cid or time.time() > p["until"] + 60:
+            return
+        try:
+            m = json.loads(unb64u(body))
+            if m.get("t") == "hello" and p["stage"] == "joined":
+                p["commit"] = unb64u(str(m["commit"]))
+                p["name"] = re.sub(r"[\x00-\x1f]", "", str(m.get("name") or "Device"))[:40] or "Device"
+                p["priv"] = ec.generate_private_key(ec.SECP256R1())
+                p["pub"] = p["priv"].public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+                p["nonce"] = secrets.token_bytes(16)
+                p["stage"] = "hello"
+                self.pair_send(p, {"t": "pc", "pub": b64u(p["pub"]), "nonce": b64u(p["nonce"])})
+            elif m.get("t") == "reveal" and p["stage"] == "hello":
+                phone_pub, phone_nonce = unb64u(str(m["pub"])), unb64u(str(m["nonce"]))
+                if not hmac.compare_digest(hashlib.sha256(phone_pub + phone_nonce).digest(), p["commit"]):
+                    raise ValueError("commitment doesn't match")
+                peer = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), phone_pub)
+                shared = p["priv"].exchange(ec.ECDH(), peer)
+                salt = hashlib.sha256(f"neveridle-pair|{p['code']}".encode() + phone_pub + p["pub"]
+                                      + phone_nonce + p["nonce"]).digest()
+
+                def kdf(info, n):
+                    return HKDF(hashes.SHA256(), n, salt, info.encode()).derive(shared)
+
+                p["key"] = kdf("neveridle device key", 32)
+                p["check"] = f"{int.from_bytes(kdf('neveridle check code', 4), 'big') % 1000000:06d}"
+                p["stage"] = "ask"
+                self.app.post("remote_pair", "ask", p["name"], p["check"])
+        except Exception:
+            self.pair_send(p, {"t": "bad"})
+            self.pairing = None
+            self.app.post("remote_pair", "failed", "The pairing didn't work. Make a new code and try again.")
+
+    def answer_pairing(self, ok):
+        """Approve or Deny, clicked on this PC (Tk thread)."""
+        p, self.pairing = self.pairing, None
+        if not p or p["stage"] != "ask":
+            return None
+        if not ok:
+            self.pair_send(p, {"t": "denied"})
+            return None
+        dev = {"id": secrets.token_hex(8), "name": p["name"], "key": b64u(p["key"]), "role": "view",
+               "added": time.time()}
+        mac = hmac.new(p["key"], f"ok|{self.room}|{dev['id']}".encode(), hashlib.sha256).digest()
+        with self.app.lock:
+            self.app.cfg["web"]["devices"].append(dev)
+        self.app.persist()
+        self.pair_send(p, {"t": "ok", "room": self.room, "dev": dev["id"], "mac": b64u(mac),
+                           "pc": socket.gethostname()[:40]})
+        return dev
+
+    # ------------------------------------------------------------ frames
+    def on_frame(self, text):
+        if not text.startswith("{"):
+            return  # "pong"
+        try:
+            frame = json.loads(text)
+        except ValueError:
+            return
+        if frame.get("sys") == "joined":
+            p = self.pairing
+            if p and p["stage"] == "open" and time.time() < p["until"]:
+                p["cid"], p["stage"] = str(frame.get("cid")), "joined"
+                self.app.post("remote_pair", "joined")
+            return
+        if frame.get("sys") == "left":
+            p = self.pairing
+            if p and p["cid"] == frame.get("cid") and p["stage"] in ("joined", "hello", "ask"):
+                self.pairing = None
+                self.app.post("remote_pair", "failed", "The phone left before pairing was done.")
+            return
+        if frame.get("sys") == "pair_open":
+            if not frame.get("ok") and self.pairing and self.pairing["stage"] == "open":
+                self.app.post("remote_pair", "code", self.open_pairing())  # code taken: another
+            return
+        sender, data = str(frame.get("from", "")), str(frame.get("d", ""))
+        if data.startswith("p."):
+            self.on_pair(sender, data[2:])
+            return
+        dev_id, _, blob = data.partition(".")
+        dev = self.device(dev_id)
+        if not dev:
+            self.send({"to": sender, "d": "revoked"})  # removed here (or never paired)
+            return
+        try:
+            raw = unb64u(blob)
+            req = json.loads(self.cipher(dev).decrypt(raw[:12], raw[12:], self.aad(dev_id, "p2c")))
+            if not isinstance(req, dict):
+                return
+        except Exception:
+            return  # not really from that device: say nothing
+        self.last_seen[dev_id] = time.time()
+        status, body = self.handle(req, dev)
+        iv = secrets.token_bytes(12)
+        out = json.dumps({"id": req.get("id"), "status": status, "body": body}).encode()
+        self.send({"to": sender, "d": b64u(iv + self.cipher(dev).encrypt(iv, out, self.aad(dev_id, "c2p")))})
+
+    # ------------------------------------------------------------ connection
     def start(self):
-        view = self
+        threading.Thread(target=self.run, daemon=True).start()
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *a):  # keep quiet (pythonw has no console anyway)
-                pass
-
-            def send(self, code, body, ctype):
-                data = body if isinstance(body, bytes) else body.encode("utf-8")
-                self.send_response(code)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(data)
-
-            def allowed_client(self):
-                """Only this PC, home networks and Tailscale - never the open internet
-                (a port-forward, UPnP or a PC with a public IP would otherwise expose it)."""
-                try:
-                    ip = ipaddress.ip_address(self.client_address[0])
-                except ValueError:
-                    return False
-                if ip.is_loopback or ip.is_private or ip.is_link_local or ip in TAILSCALE_NET:
-                    return True
-                self.send(403, '{"error":"not allowed from this network"}', "application/json")
-                return False
-
-            def do_GET(self):
-                if not self.allowed_client():
-                    return
-                u = urlparse(self.path)
-                if u.path == "/":
-                    self.send(200, WEB_PAGE.replace("__BUILD__", BUILD), "text/html; charset=utf-8")
-                elif u.path == "/icon.png" and APP_LOGO.exists():  # the app logo, nothing private
-                    self.send(200, APP_LOGO.read_bytes(), "image/png")
-                elif u.path == "/api/state":
-                    if not hmac.compare_digest(self.headers.get("X-Key", ""), view.key):
-                        self.send(403, '{"error":"bad key"}', "application/json")
-                        return
-                    qs = parse_qs(u.query)
+    def run(self):
+        import websocket  # pip install websocket-client
+        ws_url = (self.relay.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+                  + f"/ws?role=pc&room={self.room}")
+        wait, said_down = 2, False
+        while not self.stop_evt.is_set():
+            try:
+                # a free Render server sleeps when idle and takes up to a minute to wake up
+                self.ws = websocket.create_connection(
+                    ws_url, timeout=60, header=[f"Authorization: Bearer {self.token}"])
+                self.ws.settimeout(25)
+                self.connected, wait = True, 2
+                if said_down:
+                    self.app.post("log", "Remote is connected again.", None, "success")
+                said_down = False
+                p = self.pairing
+                if p and p["stage"] == "open" and time.time() < p["until"]:
+                    self.send({"pair_open": p["code"]})  # a pairing opened while offline
+                last_ping = time.time()
+                while not self.stop_evt.is_set():
                     try:
-                        since = int(qs.get("since", ["0"])[0])
-                    except ValueError:
-                        since = 0
-                    try:
-                        body = json.dumps(view.state(since, qs.get("boot", [""])[0], qs.get("cleared", [""])[0]))
-                    except Exception:  # never kill the page over one bad read (no details: paths)
-                        self.send(500, '{"error":"the app couldn\'t read its state"}', "application/json")
-                        return
-                    self.send(200, body, "application/json")
-                else:
-                    self.send(404, "not found", "text/plain")
-
-            def do_POST(self):
-                if not self.allowed_client():
-                    return
-                if urlparse(self.path).path != "/api/cmd":
-                    self.send(404, "not found", "text/plain")
-                    return
-                if not hmac.compare_digest(self.headers.get("X-Key", ""), view.key):
-                    self.send(403, '{"error":"bad key"}', "application/json")
-                    return
-                if not view.app.cfg["web"].get("control", False):
-                    self.send(403, '{"error":"Control from phone is turned off in the app."}', "application/json")
-                    return
+                        text = self.ws.recv()
+                    except websocket.WebSocketTimeoutException:
+                        text = None
+                    if text:
+                        self.on_frame(text)
+                    elif text == "":  # closed by the relay
+                        break
+                    if time.time() - last_ping > 20:
+                        self.ws.send("ping")
+                        last_ping = time.time()
+            except Exception as e:
+                if self.stop_evt.is_set():
+                    break
+                if not said_down:
+                    self.app.post("log", f"Remote can't reach its server ({type(e).__name__}) - "
+                                         "it keeps trying.", None, "warning")
+                    said_down = True
+            finally:
+                self.connected = False
                 try:
-                    n = min(int(self.headers.get("Content-Length", "0")), 4096)
-                    req = json.loads(self.rfile.read(n) or b"{}")
-                    cmd, acc_id = str(req.get("cmd", "")), str(req.get("id", ""))
-                except (ValueError, TypeError, AttributeError):
-                    self.send(400, '{"error":"bad request"}', "application/json")
-                    return
-                if cmd not in view.COMMANDS:
-                    self.send(400, '{"error":"unknown command"}', "application/json")
-                    return
-                if cmd in view.NEEDS_ACCOUNT and not any(
-                        a["id"] == acc_id for a in view.app.snapshot_accounts()):
-                    self.send(404, '{"error":"no such account"}', "application/json")
-                    return
-                view.app.post("web_cmd", cmd, acc_id)  # done on the app's own thread
-                self.send(200, '{"ok":true}', "application/json")
-
-        self.server = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
-        self.server.daemon_threads = True
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+                    self.ws and self.ws.close()
+                except Exception:
+                    pass
+            self.stop_evt.wait(wait)
+            wait = min(wait * 2, 60)
 
     def stop(self):
-        if self.server:
-            self.server.shutdown()
+        self.stop_evt.set()
+        try:
+            self.ws and self.ws.close()
+        except Exception:
+            pass
 
 
 # ==================================================================== statistics
@@ -3250,7 +2984,7 @@ class OnboardingWizard(tk.Toplevel):
         self.check("▶  Start Rejoining When NeverIdle Opens",
                    "Presses start for you, so it keeps going on its own after a restart.",
                    lambda: self.app.cfg["settings"].get("auto_start", False), self.app.flip_auto_start)
-        self.check("📱  Phone View", "See and control NeverIdle from your phone. The link is in ⚙ Settings.",
+        self.check("📱  Remote", "See and control NeverIdle from your phone, anywhere. The link is in ⚙ Settings.",
                    lambda: bool(self.app.cfg["web"].get("enabled")),
                    lambda: self.app.set_phone_view(not self.app.cfg["web"].get("enabled")))
 
@@ -3258,9 +2992,9 @@ class OnboardingWizard(tk.Toplevel):
         self.label("You're All Set 🎉", 18, bold=True)
         self.label("Here's the short version:", 10, FG_DIM, pady=(px(4), px(14)))
         for line in ("▶  Start keeps every enabled account in game, rejoining whenever one drops.",
-                     "☠  Kill closes the accounts you select (select all, then kill, closes every window).",
+                     "Kill closes the accounts you select (select all, then kill, closes every window).",
                      "📊  The chart button shows uptime, rejoins and recovery times.",
-                     "⚙  Settings has the phone link, timings, startup options and this wizard."):
+                     "⚙  Settings has the Remote link, timings, startup options and this wizard."):
             self.label(line, 10, pady=(0, px(8)))
         if not self.app.snapshot_accounts():
             self.label("No accounts yet - add them any time with ＋ Add.", 10, YELLOW, pady=(px(8), 0))
@@ -3283,8 +3017,6 @@ class App(tk.Tk):
             except tk.TclError:
                 pass
         apply_theme(self)
-        if self.cfg["rounded"] and _PILImage:
-            apply_bubbly(self)
         self.geometry(f"{px(1180)}x{px(720)}")
         self.minsize(px(800), px(460))
         self._normal_geom = None  # last size/position while not minimized or maximized
@@ -3387,7 +3119,7 @@ class App(tk.Tk):
         self.stop_btn.pack(side="right", before=self.add_btn)
         self.start_btn = ttk.Button(top, text="▶  Start", command=self.start, style="Accent.TButton")
         self.start_btn.pack(side="right", padx=(0, px(6)), before=self.add_btn)
-        self.kill_btn = ttk.Button(top, text="☠  Kill", command=self.kill_selected, style="Danger.TButton")
+        self.kill_btn = ttk.Button(top, text="Kill", command=self.kill_selected, style="Danger.TButton")
         self.kill_btn.pack(side="right", padx=(0, px(6)), before=self.add_btn)
 
         # footer goes in first so it stays visible when the window is small
@@ -3398,7 +3130,6 @@ class App(tk.Tk):
         self.bar = tk.Label(foot, text="Idle", bg=BG, fg=FG_DIM, font=(FONT, 9), anchor="w")
         self.bar.pack(side="left", padx=(px(4), px(0)))
         # settings live behind the gear (bottom right)
-        self.bubbly_var = tk.BooleanVar(value=self.cfg["rounded"])
         self.delay = tk.IntVar(value=self.cfg["settings"]["seconds_between_launches"])
         self.interval = tk.IntVar(value=self.cfg["settings"]["check_interval_sec"])
         self.settings_win = None
@@ -3656,7 +3387,9 @@ class App(tk.Tk):
                 elif ev[0] == "update":
                     self.show_update(ev[1], ev[2])
                 elif ev[0] == "web_cmd":
-                    self.web_command(ev[1], ev[2])
+                    self.web_command(*ev[1:])
+                elif ev[0] == "remote_pair":
+                    self.on_remote_pair(*ev[1:])
                 elif ev[0] == "window":
                     _, acc_id, pid = ev
                     self.win_pid[acc_id] = pid
@@ -3701,7 +3434,7 @@ class App(tk.Tk):
         self.log_arrow = tk.Label(hdr, text="▾", bg=CARD, fg="#8a8a8a", font=(FONT, 10, "bold"),
                                   cursor="hand2")
         self.log_arrow.pack(side="left")
-        title = tk.Label(hdr, text="✦ ACTIVITY", bg=CARD, fg="#8a8a8a", font=(FONT, 9, "bold"),
+        title = tk.Label(hdr, text="ACTIVITY", bg=CARD, fg="#8a8a8a", font=(FONT, 9, "bold"),
                          cursor="hand2")
         title.pack(side="left", padx=(px(4), 0))
         self.log_count = tk.Label(hdr, text="", bg=CARD, fg="#8a8a8a", font=(FONT, 8))
@@ -3743,10 +3476,10 @@ class App(tk.Tk):
                                                      self.focus_set()))
         self.after(50, placeholder)
 
-        self.log_acc_btn = ttk.Button(tools, text="👤  All Accounts  ▾", command=self.pick_log_account,
+        self.log_acc_btn = ttk.Button(tools, text="All Accounts  ▾", command=self.pick_log_account,
                                       style="Card.TButton")
         self.log_acc_btn.pack(side="left", padx=(0, px(8)))
-        ttk.Button(tools, text="⤓  Export", command=self.export_logs, style="Card.TButton").pack(side="left")
+        ttk.Button(tools, text="Export", command=self.export_logs, style="Card.TButton").pack(side="left")
         ttk.Button(tools, text="Clear", command=self.clear_logs, style="Card.TButton").pack(
             side="left", padx=(px(8), 0))
 
@@ -3880,7 +3613,7 @@ class App(tk.Tk):
     def set_log_account(self, name):
         self.log_account = name
         label = self.shown_name(name) if name is not None else "All Accounts"
-        self.log_acc_btn.configure(text=f"👤  {label}  ▾")
+        self.log_acc_btn.configure(text=f"{label}  ▾")
         self.render_log()
 
     def pick_log_account(self):
@@ -4038,17 +3771,6 @@ class App(tk.Tk):
     def make_checkbox(self, checked):
         """Checkbox image: white box, or blue box with a white checkmark."""
         n = px(16)
-        if BUBBLY:  # smooth rounded box + checkmark
-            ss = 4
-            fill, edge = (ACCENT, ACCENT) if checked else ("#f3f3f3", "#858585")
-            img = _PILImage.new("RGBA", (n * ss, n * ss), (0, 0, 0, 0))
-            d = _PILDraw.Draw(img)
-            d.rounded_rectangle((0, 0, n * ss - 1, n * ss - 1), radius=n * ss * 0.32,
-                                fill=fill, outline=edge, width=ss)
-            if checked:
-                d.line([(n * ss * x, n * ss * y) for x, y in ((0.25, 0.52), (0.43, 0.70), (0.76, 0.32))],
-                       fill="#ffffff", width=max(ss, round(n * ss / 8)), joint="curve")
-            return _PILTk.PhotoImage(img.resize((n, n), _PILImage.LANCZOS))
         img = tk.PhotoImage(width=n, height=n)
         fill, edge = (ACCENT, ACCENT) if checked else ("#f3f3f3", "#858585")
         img.put(fill, to=(0, 0, n, n))
@@ -4206,7 +3928,7 @@ class App(tk.Tk):
 
     def stats_summary(self):
         """The statistics as display text: (summary {key: (value, subtitle)}, per-account rows).
-        Used by the Statistics window AND the phone view, so both always show the same."""
+        Used by the Statistics window AND Remote, so both always show the same."""
         rows = self.stats_rows()
         tot = {k: sum(r[1][k] for r in rows) for k in ("play", "expected", "up", "ok", "fail", "rec")}
         v = {}
@@ -4548,49 +4270,18 @@ class App(tk.Tk):
         ttk.Label(body, text="Previous runs the version before the newest, for every account.",
                   foreground=FG_DIM, font=(FONT, 8)).grid(row=5, column=0, columnspan=2, sticky="w")
 
-        bub = tk.Label(body, text="  ✨ Bubbly Look", font=(FONT, 9), bg=BG, fg=FG, compound="left",
-                       image=self.box_on if self.bubbly_var.get() else self.box_off, cursor="hand2")
-        bub.grid(row=6, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
-        ttk.Label(body, text="Rounded buttons and cards. Takes effect after reopening the app.",
-                  foreground=FG_DIM, font=(FONT, 8)).grid(row=7, column=0, columnspan=2, sticky="w")
-
-        def flip_bubbly(_e=None):
-            self.bubbly_var.set(not self.bubbly_var.get())
-            bub.configure(image=self.box_on if self.bubbly_var.get() else self.box_off)
-            with self.lock:
-                self.cfg["rounded"] = self.bubbly_var.get()
-            self.persist()
-
-        bub.bind("<Button-1>", flip_bubbly)
-
         def close():
             self.save_interval()
             self.save_delay()
             win.destroy()
 
-        ttk.Label(body, text="📱  Phone View").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Label(body, text="📱  Remote").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
         links = ttk.Frame(body)
         links.grid(row=8, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
-        ttk.Button(links, text="New Link", command=self.new_phone_link).pack(side="left", padx=(0, px(6)))
-        ttk.Button(links, text="Show Link", command=self.show_phone_link).pack(side="left")
-        ttk.Label(body, text="Watch and control it from your phone (same Wi-Fi, or anywhere with Tailscale).",
+        ttk.Button(links, text="Devices", command=self.remote_devices).pack(side="left", padx=(0, px(6)))
+        ttk.Button(links, text="Pair Device", command=self.pair_device).pack(side="left")
+        ttk.Label(body, text="Watch and control it from your phone, anywhere. End-to-end encrypted.",
                   foreground=FG_DIM, font=(FONT, 8)).grid(row=9, column=0, columnspan=2, sticky="w")
-
-        ctl = tk.Label(body, text="  🎮 Allow Control From Phone", font=(FONT, 9), bg=BG, fg=FG,
-                       compound="left", cursor="hand2",
-                       image=self.box_on if self.cfg["web"].get("control", False) else self.box_off)
-        ctl.grid(row=10, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
-        ttk.Label(body, text="Start/stop, rejoin, enable and close accounts from the phone page.",
-                  foreground=FG_DIM, font=(FONT, 8)).grid(row=11, column=0, columnspan=2, sticky="w")
-
-        def flip_control(_e=None):
-            with self.lock:
-                self.cfg["web"]["control"] = not self.cfg["web"].get("control", False)
-                on = self.cfg["web"]["control"]
-            ctl.configure(image=self.box_on if on else self.box_off)
-            self.persist()
-
-        ctl.bind("<Button-1>", flip_control)
 
         def check_row(r, text, hint, is_on, flip):
             lbl = tk.Label(body, text=text, font=(FONT, 9), bg=BG, fg=FG, compound="left", cursor="hand2",
@@ -4685,11 +4376,11 @@ class App(tk.Tk):
         """Kill / Kill (2) / Kill all, depending on what's selected."""
         rows, sel = self.tree.get_children(), self.tree.selection()
         if not sel:
-            text = "☠  Kill"
+            text = "Kill"
         elif set(sel) == set(rows):
-            text = "☠  Kill All"
+            text = "Kill All"
         else:
-            text = f"☠  Kill ({len(sel)})"
+            text = f"Kill ({len(sel)})"
         if self.kill_btn.cget("text") != text:
             self.kill_btn.configure(text=text)
 
@@ -4895,7 +4586,7 @@ class App(tk.Tk):
         elif not on and self.web:
             self.web.stop()
             self.web = None
-            self.write_log("Phone view is off.")
+            self.write_log("Remote is off.")
 
     def auto_start(self):
         if not self.engine:
@@ -4925,41 +4616,40 @@ class App(tk.Tk):
         ttk.Button(self.foot, text=f"↑  Update to v{tag}", style="Accent.TButton", cursor="hand2",
                    command=lambda: webbrowser.open(url)).pack(side="right", padx=(0, px(8)))
 
-    # ---------------------------------------------------------- phone control
-    def web_command(self, cmd, acc_id):
-        """A button pressed on the phone page. Same result as the desktop button, minus
-        any pop-up (nobody may be at the PC to answer it)."""
-        if not self.cfg["web"].get("control", False):
-            return
+    # --------------------------------------------------------- remote control
+    def web_command(self, cmd, acc_id, who="Remote"):
+        """A button pressed on the Remote page of a device with Control (WebView.handle
+        checks that). Same result as the desktop button, minus any pop-up (nobody may be
+        at the PC to answer it)."""
         a = self.find(acc_id) if acc_id else None
         name = a["name"] if a else None
         if cmd == "start":
             if self.engine:
                 return
             if not any(x["enabled"] for x in self.snapshot_accounts()):
-                self.write_log("Phone: can't start - no enabled accounts.", level="warning")
+                self.write_log(f"{who}: can't start - no enabled accounts.", level="warning")
                 return
             if getattr(self, "oneshot", None) and self.oneshot.is_alive():
-                self.write_log("Phone: can't start yet - still launching the last batch.", level="warning")
+                self.write_log(f"{who}: can't start yet - still launching the last batch.", level="warning")
                 return
-            self.write_log("Start pressed on phone.")
+            self.write_log(f"Start pressed on {who}.")
             self.engine = Engine(self)
             self.engine.start()
             self.session_started = time.time()
             self.set_running(True)
         elif cmd == "stop":
             if self.engine:
-                self.write_log("Stop pressed on phone.")
+                self.write_log(f"Stop pressed on {who}.")
                 self.stop()
         elif cmd == "rejoin_all":
             ids = [x["id"] for x in self.snapshot_accounts() if x["enabled"]]
             if ids:
-                self.write_log("Rejoin all pressed on phone.")
+                self.write_log(f"Rejoin all pressed on {who}.")
                 self.rejoin_ids(ids)
         elif cmd == "clear_logs":
-            self.clear_logs(confirm=False, source="phone")
+            self.clear_logs(confirm=False, source=who)
         elif cmd == "close_all":
-            self.write_log("Close all pressed on phone.", level="warning")
+            self.write_log(f"Close all pressed on {who}.", level="warning")
             if _roblox_procs() or self.engine:
                 self.close_all_now()
             else:
@@ -4968,12 +4658,12 @@ class App(tk.Tk):
             return
         elif cmd == "rejoin":
             if not a["enabled"]:
-                self.write_log("Phone: it's disabled - turn it on first.", name, "warning")
+                self.write_log(f"{who}: it's disabled - turn it on first.", name, "warning")
                 return
-            self.write_log("Rejoin requested from phone.", name)
+            self.write_log(f"Rejoin requested from {who}.", name)
             self.rejoin_ids([acc_id])
         elif cmd == "toggle":
-            self.write_log(("Disabled" if a["enabled"] else "Enabled") + " from phone.", name)
+            self.write_log(("Disabled" if a["enabled"] else "Enabled") + f" from {who}.", name)
             self.toggle_ids([acc_id])
         elif cmd == "close":
             # disable it too, or auto-rejoin would just open it again
@@ -4984,115 +4674,269 @@ class App(tk.Tk):
                 self.engine.cmds.put(("close", acc_id))
             if pid:
                 kill(pid)
-            self.write_log("Closed from phone (and disabled, so it stays closed).", name, "warning")
+            self.write_log(f"Closed from {who} (and disabled, so it stays closed).", name, "warning")
 
-    # ------------------------------------------------------------- phone view
+    # ------------------------------------------------------------------ remote
     def start_web(self):
         w = self.cfg["web"]
         if not w.get("enabled", False):
             return
-        self.persist()  # saves the generated key so the phone link stays the same
-        self.web = WebView(self, int(w.get("port", 8765)), w["key"])
+        self.persist()  # saves the generated token so this PC keeps its room
         try:
-            self.web.start()
-        except OSError as e:
-            self.web = None
-            self.write_log(f"Couldn't start the phone view on port {w.get('port')}: {e}")
+            self.web = WebView(self, w.get("relay") or REMOTE_RELAY, w["token"])
+        except ImportError:
+            self.write_log("Remote needs the cryptography package: pip install cryptography", level="error")
             return
-        self.write_log("Phone view is on - the link is in ⚙ Settings.")
+        self.web.start()
+        n = len(w["devices"])
+        self.write_log(f"Remote is on ({n} paired device{'s' if n != 1 else ''})." if n else
+                       "Remote is on - pair your phone in ⚙ Settings → Remote → Pair Device.")
 
-    def show_phone_link(self):
-        if not self.web:
-            if self.cfg["web"].get("enabled"):
-                messagebox.showinfo(APP_TITLE, "The phone view couldn't start - the activity log "
-                                               "says why.", parent=self)
-                return
-            if not messagebox.askyesno(APP_TITLE, "Turn on the phone view?\n\nIt lets a phone on the "
-                                                  "same Wi-Fi (or on Tailscale) see account names, statuses and the log "
-                                                  "(never cookies), using a private link.", parent=self):
-                return
-            with self.lock:
-                self.cfg["web"]["enabled"] = True
-            self.start_web()
-            if not self.web:
-                return
-        self.phone_link_window(self.web.url(), self.web.tailscale_url())
+    def remote_parent(self):
+        return self.settings_win if self.settings_win and self.settings_win.winfo_exists() else self
 
-    def new_phone_link(self):
-        """Replace the phone-view key, so every link handed out before stops working."""
-        parent = self.settings_win if self.settings_win and self.settings_win.winfo_exists() else self
-        if not messagebox.askyesno(APP_TITLE, "Make a new phone link?\n\nThe old link stops working "
-                                              "right away, on every phone that has it.", parent=parent):
-            return
-        key = secrets.token_urlsafe(16)
+    def ensure_remote(self):
+        """Turn Remote on if it's off (asks first). True if it's running."""
+        if self.web:
+            return True
+        if self.cfg["web"].get("enabled"):
+            messagebox.showinfo(APP_TITLE, "Remote couldn't start - the activity log says why.",
+                                parent=self.remote_parent())
+            return False
+        if not messagebox.askyesno(APP_TITLE, "Turn on Remote?\n\nPaired phones can see account names, "
+                                              "statuses and the log (never cookies) from anywhere. "
+                                              "Everything is end-to-end encrypted.",
+                                   parent=self.remote_parent()):
+            return False
         with self.lock:
-            self.cfg["web"]["key"] = key
-        self.persist()
-        if self.web:
-            self.web.key = key  # the running server checks view.key on every request
-        self.write_log("New phone link made - old links no longer work.", level="warning")
-        if self.web:
-            self.phone_link_window(self.web.url(), self.web.tailscale_url())
+            self.cfg["web"]["enabled"] = True
+        self.start_web()
+        return bool(self.web)
 
-    def phone_link_window(self, url, ts_url):
-        """Both phone-view links, each with its own Copy button."""
-        parent = self.settings_win if self.settings_win and self.settings_win.winfo_exists() else self
-        win = tk.Toplevel(parent)
-        win.title("Phone view")
+    def centre_on(self, win, parent):
+        win.update_idletasks()
+        x = parent.winfo_rootx() + (parent.winfo_width() - win.winfo_reqwidth()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - win.winfo_reqheight()) // 2
+        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+
+    # -------------------------------------------------------------- pairing
+    def pair_device(self):
+        """Settings → Remote → Pair Device: a QR code and an 8-character code (120 s) for
+        the Remote page; the phone that uses it shows up here to Approve or Deny."""
+        if not self.ensure_remote():
+            return
+        old = getattr(self, "pair_win", None)
+        if old and old.winfo_exists():
+            old.destroy()
+        parent = self.remote_parent()
+        win = self.pair_win = tk.Toplevel(parent)
+        win.title("Pair a Device")
+        win.resizable(False, False)
+        win.transient(parent)
+        dark_titlebar(win)
+        body = ttk.Frame(win, padding=px(18))
+        body.pack(fill="both", expand=True)
+        relay = (self.cfg["web"].get("relay") or REMOTE_RELAY).rstrip("/")
+        ttk.Label(body, text="Scan with your phone's camera", font=(FONT, 11, "bold")).pack()
+        win.qr = tk.Label(body, bd=0, bg=BG)
+        win.qr.pack(pady=(px(10), px(10)))
+        ttk.Label(body, text=f"or open {relay.split('://')[-1]} and enter:", foreground=FG_DIM,
+                  font=(FONT, 9)).pack()
+        win.code = tk.Label(body, font=("Consolas", 26, "bold"), bg=BG, fg=FG)
+        win.code.pack(pady=(px(4), 0))
+        win.timer = ttk.Label(body, foreground=FG_DIM, font=(FONT, 8))
+        win.timer.pack()
+        win.status = tk.Label(body, font=(FONT, 10), bg=BG, fg=FG, wraplength=px(380), justify="center")
+        win.status.pack(pady=(px(14), 0))
+        win.check = tk.Label(body, font=("Consolas", 24, "bold"), bg=BG, fg="#6fd08c")
+        btns = ttk.Frame(body)
+        win.btns = btns
+        ttk.Button(btns, text="Deny", command=lambda: self.answer_pair(False)).pack(side="left", padx=(0, px(8)))
+        ttk.Button(btns, text="Approve", style="Accent.TButton",
+                   command=lambda: self.answer_pair(True)).pack(side="left")
+        ttk.Label(body, text="Never show this code on a stream or to anyone. New devices start as View "
+                             "only; give one Control in Devices.", foreground=FG_DIM, font=(FONT, 8),
+                  wraplength=px(380), justify="center").pack(side="bottom", pady=(px(14), 0))
+
+        def close():
+            if self.web:
+                self.web.close_pairing()
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Escape>", lambda e: close())
+        self.show_pair_code(self.web.open_pairing())
+        self.centre_on(win, parent)
+        win.grab_set()
+
+    def show_pair_code(self, code):
+        win = getattr(self, "pair_win", None)
+        if not (win and win.winfo_exists()):
+            return
+        relay = (self.cfg["web"].get("relay") or REMOTE_RELAY).rstrip("/")
+        win.code.configure(text=f"{code[:4]}-{code[4:]}")
+        win.until = time.time() + PAIR_SECONDS
+        win.status.configure(text="Waiting for your phone…", fg=FG)
+        win.check.pack_forget()
+        win.btns.pack_forget()
+        try:
+            import qrcode  # pip install qrcode (optional: without it there's just the code)
+            from PIL import ImageTk
+            qr = qrcode.QRCode(border=2, box_size=max(4, px(5)))
+            qr.add_data(f"{relay}/#pair={code}")
+            img = qr.make_image(fill_color="black", back_color="white").get_image().convert("RGB")
+            win.qr_img = ImageTk.PhotoImage(img)  # keep a reference, or Tk shows nothing
+            win.qr.configure(image=win.qr_img)
+        except Exception:
+            win.qr.pack_forget()
+
+        def countdown():
+            if not win.winfo_exists() or win.code.cget("text") != f"{code[:4]}-{code[4:]}":
+                return
+            left = int(win.until - time.time())
+            if self.web and self.web.pairing and self.web.pairing["stage"] != "open":
+                win.timer.configure(text="")
+                return  # a phone is pairing: the code is used up
+            if left <= 0:
+                if self.web:
+                    self.web.close_pairing()
+                win.timer.configure(text="")
+                win.status.configure(text="The code ran out.", fg=FG_DIM)
+                win.btns.pack_forget()
+                ttk.Button(win.status.master, text="New Code",
+                           command=lambda: (win.destroy(), self.pair_device())).pack(pady=(px(10), 0))
+                return
+            if self.web and not self.web.connected:
+                win.timer.configure(text="Connecting to the Remote server… (can take a minute)")
+            else:
+                win.timer.configure(text=f"Code works for {left} s")
+            win.after(1000, countdown)
+
+        countdown()
+
+    def on_remote_pair(self, kind, *args):
+        """Pairing news from the Remote thread (always handled on the Tk thread)."""
+        win = getattr(self, "pair_win", None)
+        if not (win and win.winfo_exists()):
+            if kind == "ask" and self.web:
+                self.web.answer_pairing(False)  # the window was closed: nobody can approve
+            return
+        if kind == "code":
+            self.show_pair_code(args[0])
+        elif kind == "joined":
+            win.status.configure(text="A device entered the code. Making a secure link…", fg=FG)
+        elif kind == "ask":
+            name, check = args
+            win.status.configure(text=f"“{name}” wants to pair with this PC.\nApprove only if it shows "
+                                      "this check code:", fg=FG)
+            win.check.configure(text=f"{check[:3]} {check[3:]}")
+            win.check.pack(pady=(px(6), 0))
+            win.btns.pack(pady=(px(12), 0))
+            win.lift()
+            win.focus_force()
+        elif kind == "failed":
+            win.status.configure(text=args[0], fg="#ff6b6b")
+            win.check.pack_forget()
+            win.btns.pack_forget()
+
+    def answer_pair(self, ok):
+        win = getattr(self, "pair_win", None)
+        dev = self.web.answer_pairing(ok) if self.web else None
+        if dev:
+            self.write_log(f"Paired “{dev['name']}” with Remote (View only - Control is in "
+                           "⚙ Settings → Remote → Devices).", level="success")
+        elif ok:
+            self.write_log("Pairing didn't finish - make a new code and try again.", level="warning")
+        if win and win.winfo_exists():
+            win.destroy()
+        devs = getattr(self, "devices_win", None)
+        if devs and devs.winfo_exists():
+            devs.refresh()
+
+    # -------------------------------------------------------------- devices
+    def remote_devices(self):
+        """Settings → Remote → Devices: every paired device, its role, and Revoke."""
+        old = getattr(self, "devices_win", None)
+        if old and old.winfo_exists():
+            old.lift()
+            return
+        parent = self.remote_parent()
+        win = self.devices_win = tk.Toplevel(parent)
+        win.title("Remote Devices")
         win.resizable(False, False)
         win.transient(parent)
         dark_titlebar(win)
         body = ttk.Frame(win, padding=px(16))
         body.pack(fill="both", expand=True)
-        r = 0
 
-        def link_row(title, hint, link):
-            nonlocal r
-            ttk.Label(body, text=title, font=(FONT, 10, "bold")).grid(
-                row=r, column=0, columnspan=2, sticky="w", pady=(px(12) if r else 0, 0))
-            ttk.Label(body, text=hint, foreground=FG_DIM, font=(FONT, 8)).grid(
-                row=r + 1, column=0, columnspan=2, sticky="w")
-            ent = ttk.Entry(body, width=52)
-            ent.insert(0, link)
-            ent.configure(state="readonly")
-            ent.grid(row=r + 2, column=0, sticky="nswe", pady=(px(4), 0))
-            btn = ttk.Button(body, text="Copy")
+        def set_role(dev_id, role):
+            with self.lock:
+                for d in self.cfg["web"]["devices"]:
+                    if d["id"] == dev_id:
+                        d["role"] = role
+                        name = d["name"]
+            self.persist()
+            self.write_log(f"Remote: “{name}” can now " + ("control NeverIdle." if role == "control"
+                                                            else "only watch."))
+            refresh()
 
-            def copy():
-                self.clipboard_clear()
-                self.clipboard_append(link)
-                btn.configure(text="Copied ✓")
-                win.after(1500, lambda: btn.winfo_exists() and btn.configure(text="Copy"))
+        def revoke(dev_id, name):
+            if not messagebox.askyesno(APP_TITLE, f"Remove “{name}”?\n\nIt stops working right away. "
+                                                  "To use it again, pair it again.", parent=win):
+                return
+            with self.lock:
+                self.cfg["web"]["devices"] = [d for d in self.cfg["web"]["devices"] if d["id"] != dev_id]
+            self.persist()
+            self.write_log(f"Remote: removed “{name}”.", level="warning")
+            refresh()
 
-            btn.configure(command=copy)
-            btn.grid(row=r + 2, column=1, sticky="nse", padx=(px(8), 0), pady=(px(4), 0))
-            r += 3
+        def flip_remote():
+            self.set_phone_view(not self.cfg["web"].get("enabled"))
+            refresh()
 
-        if ts_url:
-            link_row("🌍  Anywhere (Tailscale)",
-                     "Works on cellular or any Wi-Fi. Your phone needs Tailscale on too.", ts_url)
-        link_row("🏠  Same Wi-Fi", "Only works when your phone is on the same Wi-Fi as this PC.", url)
-        if not ts_url:
-            ttk.Label(body, text="To use it away from home, install Tailscale on this PC and your "
-                                 "phone, then open this again.", foreground=FG_DIM,
-                      font=(FONT, 8), wraplength=px(460), justify="left").grid(
-                row=r, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
-            r += 1
-        ttk.Label(body, text="Anyone with a link who can reach this PC can see account names and "
-                             "the log (never cookies). Keep the link private; if it leaks, use New Link "
-                             "in Settings. The Wi-Fi link isn't encrypted, so on public Wi-Fi (school, "
-                             "café) use the Tailscale link or turn the phone view off. If it won't load, "
-                             "allow NeverIdle through Windows Firewall on Private networks only.",
-                  foreground=FG_DIM, font=(FONT, 8), wraplength=px(460), justify="left").grid(
-            row=r, column=0, columnspan=2, sticky="w", pady=(px(12), 0))
-        ttk.Button(body, text="Done", command=win.destroy).grid(
-            row=r + 1, column=0, columnspan=2, sticky="e", pady=(px(14), 0))
+        def refresh():
+            for w in body.winfo_children():
+                w.destroy()
+            on = bool(self.web)
+            top = ttk.Frame(body)
+            top.grid(row=0, column=0, columnspan=4, sticky="we")
+            ttk.Label(top, text="📱  Remote is " + ("on" if on else "off"),
+                      font=(FONT, 11, "bold")).pack(side="left")
+            ttk.Button(top, text="Pair Device", style="Accent.TButton",
+                       command=self.pair_device).pack(side="right")
+            ttk.Button(top, text="Turn Off" if on else "Turn On",
+                       command=flip_remote).pack(side="right", padx=(0, px(6)))
+            devices = [dict(d) for d in self.cfg["web"]["devices"]]
+            if not devices:
+                ttk.Label(body, text="No devices yet. Click Pair Device, then scan the QR code with your phone.",
+                          foreground=FG_DIM).grid(row=1, column=0, columnspan=4, sticky="w", pady=(px(16), 0))
+            for i, d in enumerate(devices, start=1):
+                seen = self.web.last_seen.get(d["id"]) if self.web else None
+                when = time.strftime("%d %b %Y", time.localtime(d["added"])) if d["added"] else "?"
+                info = f"Paired {when}" + (f" · used {fmt_dur(time.time() - seen)} ago" if seen else "")
+                cell = ttk.Frame(body)
+                cell.grid(row=i, column=0, sticky="w", pady=(px(14), 0))
+                ttk.Label(cell, text=d["name"], font=(FONT, 10, "bold")).pack(anchor="w")
+                ttk.Label(cell, text=info, foreground=FG_DIM, font=(FONT, 8)).pack(anchor="w")
+                role = tk.StringVar(value=d["role"])
+                for col, (text, value) in enumerate((("View only", "view"), ("Control", "control")), start=1):
+                    ttk.Radiobutton(body, text=text, variable=role, value=value,
+                                    command=lambda i=d["id"], v=role: set_role(i, v.get())).grid(
+                        row=i, column=col, padx=(px(14) if col == 1 else px(6), 0), pady=(px(14), 0))
+                ttk.Button(body, text="Remove", style="Danger.TButton",
+                           command=lambda i=d["id"], n=d["name"]: revoke(i, n)).grid(
+                    row=i, column=3, padx=(px(14), 0), pady=(px(14), 0))
+            ttk.Label(body, text="View only: sees accounts, statuses and the log. Control: also starts, "
+                                 "stops, rejoins and closes accounts. Never cookies.",
+                      foreground=FG_DIM, font=(FONT, 8), wraplength=px(480), justify="left").grid(
+                row=len(devices) + 2, column=0, columnspan=4, sticky="w", pady=(px(16), 0))
+            ttk.Button(body, text="Done", command=win.destroy).grid(
+                row=len(devices) + 3, column=0, columnspan=4, sticky="e", pady=(px(12), 0))
+
+        win.refresh = refresh
+        refresh()
         win.bind("<Escape>", lambda e: win.destroy())
-        win.update_idletasks()  # centre it over the window it came from
-        x = parent.winfo_rootx() + (parent.winfo_width() - win.winfo_reqwidth()) // 2
-        y = parent.winfo_rooty() + (parent.winfo_height() - win.winfo_reqheight()) // 2
-        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-        win.grab_set()
+        self.centre_on(win, parent)
 
     def restore_window_geometry(self):
         """Put the window back where it was at the last close, if that spot is still on a
@@ -5134,7 +4978,7 @@ class App(tk.Tk):
 
     def on_close(self):
         """Quit completely: stop auto-rejoin, any 'Launch Selected' batch, the status
-        watcher and the phone view, then end the process. Roblox windows stay open."""
+        watcher and Remote, then end the process. Roblox windows stay open."""
         if self.engine:
             if not messagebox.askyesno(APP_TITLE, "Stop watching and quit?\nRoblox windows stay open, "
                                                   "but crashed ones won't rejoin.", parent=self):

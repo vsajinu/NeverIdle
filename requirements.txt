@@ -1,4 +1,6 @@
 requests
 psutil
-websocket-client  # "Browser" / "Log in with browser" features
-Pillow            # rounded "bubbly" look and the gear icon (optional: falls back to the classic look)
+websocket-client  # "Browser" / "Log in with browser" features, and Remote
+Pillow            # the gear/chart icons and the Remote QR code (optional)
+cryptography      # Remote: end-to-end encryption
+qrcode            # Remote: QR code for the link (optional: falls back to just the link)
