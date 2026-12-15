@@ -9,18 +9,6 @@ Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox
 
 To download, click on [releases](https://github.com/vsajinu/NeverIdle/releases) and download the latest zip (usually at the top), once it's downloaded extract it onto a folder on your desktop somewhere and then run it.
 
-## Getting started
-
-The setup wizard walks you through this on first launch.
-
-1. **Add ▾ → Log In With Browser** and log in. Or use **Add with cookie** and paste the account's `.ROBLOSECURITY` cookie.
-2. Pick **Public Server** (a place ID or game link) or **Private Server** (the private server link). Then press **Apply**.
-3. Press **Start** to keep every enabled account in game. Or select some accounts and press **Launch Selected** to launch just those.
-
-Drag accounts to reorder them. The top one launches first.
-
-**Open this app before Roblox.** It needs to start first for Roblox to allow more than one window.
-
 ## Your accounts are stored on your PC
 
 Accounts and settings are saved in **`%LOCALAPPDATA%\NeverIdle\config.json`**, together with your
