@@ -281,9 +281,9 @@ PAGE = r"""<!DOCTYPE html>
           border:1px solid var(--border); color:var(--dim); white-space:nowrap; }
   .pill.live { color:var(--good); }
   .tabs { display:flex; gap:6px; flex:none; margin-bottom:8px; }
-  .tabs button { flex:1; font-family:inherit; font-size:14px; color:var(--fg); background:var(--bg);
+  .tabs button { flex:1; font-family:inherit; font-size:14px; color:var(--dim); background:var(--bg);
                  border:1px solid var(--border); border-radius:0; padding:8px 0; }
-  .tabs button.on { background:var(--select); border-color:var(--select); }
+  .tabs button.on { color:var(--fg); background:var(--select); border-color:var(--select); }
   .view { display:none; flex:1 1 0; min-height:0; flex-direction:column; gap:8px; }
   .view.on { display:flex; }
   .card { background:var(--card); border:1px solid var(--edge); padding:10px 12px;
@@ -302,28 +302,31 @@ PAGE = r"""<!DOCTYPE html>
   .acc { padding:8px 12px; border-top:1px solid var(--row); }
   .acc:first-child { border-top:0; }
   .acc .n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .acc .n.off { color:var(--faint); }
-  .acc .ck { color:var(--dim); margin-left:8px; }
-  .acc .rt { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
-  .acc .meta { color:var(--dim); font-size:12px; margin:2px 0 0; }
-  .acc .meta.good { color:var(--good); } .acc .meta.warn { color:var(--warn); }
-  .acc .meta.bad { color:var(--bad); }
+  .thead .ck, .acc .ck { width:16px; text-align:center; }
+  .acc .rt { font-variant-numeric:tabular-nums; }
+  .acc .meta { font-size:12px; margin:2px 0 0 26px; }
   .dot { width:10px; height:10px; border-radius:50%; flex:none; background:transparent; }
   .dot.game { background:#22c55e; } .dot.online { background:#3b82f6; }
   .good { color:var(--good); } .warn { color:var(--warn); } .bad { color:var(--bad); } .idle { color:var(--dim); }
   #logCard { flex:1 1 0; }
-  /* search gets its own full-width row; the filters sit in a row under it */
-  .tools { display:flex; flex-wrap:wrap; gap:6px; flex:none; margin-bottom:6px; }
-  .tools input, .tools select { min-width:0; font-family:inherit; color:var(--fg); background:var(--field);
-          border:1px solid var(--field); border-radius:0; outline:none; }
-  .tools input { flex:1 1 100%; font-size:16px; padding:8px 12px; }  /* 16px: no iPhone zoom */
+  .activity-head { display:flex; flex-direction:column; flex:none; gap:6px; }
+  #activity { background:none; border:0; font-family:inherit; padding:0; margin:0; cursor:pointer; }
+  #activity::before { content:"▾"; }
+  #activity[aria-expanded=false]::before { content:"▸"; }
+  #v-home.compact #logCard { flex:none; }
+  #v-home.compact #accCard { flex:1; max-height:none; }
+  #v-home.compact .tools, #v-home.compact #log { display:none; }
+  .tools { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+  .tools input, .tools select { min-width:0; font-family:inherit; color:var(--fg);
+          border:1px solid var(--border); border-radius:0; }
+  .tools input { background:var(--card); flex:1 1 100%; font-size:16px; padding:6px 10px; appearance:none; }
   .tools input::placeholder { color:var(--faint); }
-  .tools input:focus { border-color:var(--select); }
-  .tools select { flex:1 1 auto; font-size:13px; padding:6px 10px; text-overflow:ellipsis; }
+  .tools input:focus { outline:1px solid var(--edge); }
+  .tools select { background:var(--bg); color-scheme:dark; flex:1 1 auto; font-size:13px; padding:6px 10px; text-overflow:ellipsis; }
   .chip { font-family:inherit; font-size:13px; color:var(--fg); background:var(--bg); border:1px solid var(--border);
           border-radius:0; padding:6px 14px; white-space:nowrap; }
   .chip:active { background:var(--hover); }
-  #log { flex:1; font-size:12.5px; line-height:1.55; }
+  #log { flex:1; margin-top:6px; font-size:12.5px; line-height:1.55; }
   #log .t { display:inline-block; min-width:4.6em; } #log .lvl { display:inline-block; min-width:6.4em; }
   #log .l { padding:2px 0 2px 2px; word-break:break-word; }
   #log .l:active { background:var(--select); }
@@ -355,9 +358,21 @@ PAGE = r"""<!DOCTYPE html>
     .stat .v { font-size:23px; }
     .stat .k { font-size:14px; }
     .stat .s { font-size:12px; }
+    #accCard { flex:2 1 0; max-height:none; }
+    .thead, .acc .top { display:grid; grid-template-columns:40px 160px minmax(120px,330px) 90px 70px 70px;
+                         gap:0; font-size:14px; height:32px; }
+    .thead,.acc { padding:0; border:0; }
+    .thead .ck,.acc .ck,.thead .rt,.acc .rt,.thead .on,.acc .on { width:auto; text-align:center; }
     .gamecol,.pidcol { display:block; }
-    .gamecol { flex:2; min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
-    .pidcol { width:75px; text-align:center; }
+    .gamecol,.thead .n,.acc .n { padding:0 4px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+    .pidcol { text-align:center; }
+    .acts { margin:0; padding:4px 10px 8px; }
+    #logCard { padding:6px 12px; }
+    .activity-head { flex-direction:row; align-items:center; justify-content:space-between; min-height:30px; }
+    .tools { flex-wrap:nowrap; gap:8px; }
+    .tools input { flex:none; width:164px; height:26px; font-size:12px; }
+    .tools select { flex:none; width:116px; height:30px; padding:4px 6px; }
+    .tools .chip { height:30px; padding:0 10px; }
     .acc .meta { display:none; }
     .tabs button { flex:none; padding:8px 22px; }
     .ctl .btn { flex:none; padding:8px 16px; }
@@ -378,7 +393,14 @@ PAGE = r"""<!DOCTYPE html>
   .btn.go { color:var(--good); }
   .btn.halt { color:var(--bad); }
   .btn.danger { color:var(--bad); }
-  .acc.can { cursor:pointer; }
+  @media(min-width:960px) {
+    body.control #v-home.on { display:grid; grid-template-columns:minmax(0,1fr) 160px; grid-template-rows:minmax(0,2fr) minmax(0,1fr); }
+    body.control #v-home.on.compact { grid-template-rows:minmax(0,1fr) auto; }
+    body.control .ctl { grid-area:1 / 2 / 3 / 3; flex-direction:column; }
+    .ctl .btn { flex:none; }
+  }
+  button,select,.acc.can { cursor:pointer; }
+  .chip:hover,.btn:hover,.tools select:hover,.tabs button:not(.on):hover { background:var(--hover); }
   .acc.open { background:var(--select); }
   .acts { display:flex; gap:6px; margin:8px 0 2px; }
   .acts .btn { padding:7px 4px; font-size:13px; }
@@ -472,15 +494,17 @@ PAGE = r"""<!DOCTYPE html>
     <button class="btn danger" id="clall">✕ Close All</button>
   </div>
   <div class="card" id="accCard">
-    <div class="thead"><span class="n">Username</span><span class="gamecol">Game</span><span class="rt">Runtime</span><span class="pidcol">PID</span><span class="on">Online</span></div>
+    <div class="thead"><span class="ck"></span><span class="n">Username</span><span class="gamecol">Game</span><span class="rt">Runtime</span><span class="pidcol">PID</span><span class="on">Online</span></div>
     <div class="scroll" id="accs"><div class="empty">Loading…</div></div>
   </div>
   <div class="card" id="logCard">
-    <div class="title">ACTIVITY <span class="sub" id="logcnt"></span></div>
-    <div class="tools">
-      <input id="q" type="search" placeholder="Search Events…" autocomplete="off">
-      <select id="who"><option value="*">All Accounts</option></select>
-      <button class="chip ctlonly" id="clr">Clear</button>
+    <div class="activity-head">
+      <button class="title" id="activity" aria-expanded="true" aria-controls="log tools">ACTIVITY <span class="sub" id="logcnt"></span></button>
+      <div class="tools" id="tools">
+        <input id="q" type="search" aria-label="Search Events" placeholder="Search Events…" autocomplete="off">
+        <select id="who" aria-label="Filter by account"><option value="*">All Accounts</option></select>
+        <button class="chip ctlonly" id="clr">Clear</button>
+      </div>
     </div>
     <div class="scroll" id="log"><div class="empty">No activity yet.</div></div>
   </div>
@@ -723,6 +747,11 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v));
   if (b.dataset.v === 'monitor') { renderMonitor(null); tick(); }
 });
+$('activity').onclick = () => {
+  const compact = $('v-home').classList.toggle('compact');
+  $('activity').setAttribute('aria-expanded', String(!compact));
+  if (!compact) $('log').scrollTop = $('log').scrollHeight;
+};
 $('q').oninput = () => { query = $('q').value.trim().toLowerCase(); renderLog(true); };
 $('who').onchange = () => { who = $('who').value; renderLog(true); };
 
@@ -801,11 +830,11 @@ function renderAccounts(d) {
   accounts = d.accounts;
   if (!accounts.some(a => a.id === openAcc)) openAcc = null;
   $('accs').innerHTML = d.accounts.length ? d.accounts.map(a => `
-    <div class="acc${control ? ' can' : ''}${control && a.id === openAcc ? ' open' : ''}" data-id="${esc(a.id)}">
-      <div class="top"><span class="n ${a.enabled ? '' : 'off'}">${esc(a.name)}${a.enabled ? '<span class="ck">✓</span>' : ''}</span>
+    <div class="acc ${esc(a.tag || 'idle')}${control ? ' can' : ''}${control && a.id === openAcc ? ' open' : ''}" data-id="${esc(a.id)}">
+      <div class="top"><span class="ck">${a.enabled ? '✓' : ''}</span><span class="n">${esc(a.name)}</span>
       <span class="gamecol">${esc(a.game)}</span>
       <span class="rt">${esc(a.runtime)}</span><span class="pidcol">${esc(a.pid || '')}</span><span class="on"><span class="dot ${a.presence}"></span></span></div>
-      <div class="meta ${a.tag}">${esc(a.game)}${a.pid ? ' · PID ' + a.pid : ''}</div>` +
+      <div class="meta">${esc(a.game)}${a.pid ? ' · PID ' + a.pid : ''}</div>` +
       (control && a.id === openAcc ? `<div class="acts">
         <button class="btn" data-cmd="rejoin"${a.enabled ? '' : ' disabled'}>↻ Rejoin</button>
         <button class="btn" data-cmd="toggle">${a.enabled ? '⏸ Disable' : '▶ Enable'}</button>
