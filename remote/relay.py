@@ -256,8 +256,8 @@ PAGE = r"""<!DOCTYPE html>
 <link rel="apple-touch-icon" href="__ICON_URL__">
 <style>
   /* same colors and flat square look as the desktop app */
-  :root { --bg:#292929; --card:#1e1f28; --field:#3a3a3a; --row:#2c2d38; --edge:#828790; --border:#0d0d0d;
-          --hover:#3a3a3a; --fg:#ffffff; --dim:#a0a0a0; --faint:#8a8a8a; --good:#6fd08c; --warn:#fbbf24;
+  :root { --bg:#292929; --card:var(--bg); --field:#3a3a3a; --row:var(--bg); --edge:#828790; --border:#0d0d0d;
+          --hover:#3a3a3a; --fg:#ffffff; --dim:#a0a0a0; --faint:#8a8a8a; --good:#34d399; --warn:#fbbf24;
           --bad:#ff6b6b; --red:#f87171; --cyan:#22d3ee; --blue:#60a5fa; --accent:#4ca0e8; --select:#4a4a4a; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { height:100%; }
@@ -267,7 +267,7 @@ PAGE = r"""<!DOCTYPE html>
   header { display:flex; align-items:center; gap:10px; padding:4px 2px 8px; flex:none; }
   header img { width:30px; height:30px; border-radius:6px; }
   header h1 { font-size:17px; margin:0; flex:1; }
-  .pill { font-size:12px; padding:4px 11px; background:var(--bg);
+  .pill { max-width:44%; overflow:hidden; text-overflow:ellipsis; font-size:12px; padding:4px 11px; background:var(--bg);
           border:1px solid var(--border); color:var(--dim); white-space:nowrap; }
   .pill.live { color:var(--good); }
   .tabs { display:flex; gap:6px; flex:none; margin-bottom:8px; }
@@ -326,11 +326,32 @@ PAGE = r"""<!DOCTYPE html>
   .stat { background:var(--card); border:1px solid var(--edge); padding:10px 12px; }
   .stat .v { font-size:21px; }
   .stat .k { font-size:12px; margin-top:1px; } .stat .s { font-size:11px; color:var(--dim); }
-  .c-accent { color:var(--accent); } .c-cyan { color:var(--cyan); } .c-good { color:#34d399; }
-  .c-bad { color:var(--bad); } .c-warn { color:var(--warn); }
-  .srow { padding:8px 2px; border-top:1px solid var(--row); font-size:12.5px; }
-  .srow:first-child { border-top:0; } .srow b { display:block; margin-bottom:3px; }
-  .srow span { display:inline-block; margin-right:12px; color:var(--dim); } .srow span i { font-style:normal; color:var(--fg); }
+  .stat { min-width:0; color:var(--dim); overflow-wrap:anywhere; }
+  .stat svg { display:block; width:100%; height:30px; margin-top:5px; border-bottom:1px solid var(--border); }
+  .report { display:flex; flex-direction:column; gap:12px; }
+  .report > * { flex:none; }
+  .data { overflow-x:auto; border:1px solid var(--edge); }
+  table { width:100%; border-collapse:collapse; text-align:center; white-space:nowrap; }
+  th, td { padding:7px 9px; }
+  th:first-child, td:first-child { text-align:left; }
+  th { background:white; color:black; }
+  tr.good { color:var(--good); }
+  tr.idle { color:var(--dim); }
+  tr.warn { color:var(--warn); }
+  .gamecol,.pidcol { display:none; }
+  @media(min-width:760px) {
+    .grid { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    #monitor { grid-template-columns:repeat(3,minmax(0,1fr)); }
+    .stat .v { font-size:23px; }
+    .stat .k { font-size:14px; }
+    .stat .s { font-size:12px; }
+    .gamecol,.pidcol { display:block; }
+    .gamecol { flex:2; min-width:0; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+    .pidcol { width:75px; text-align:center; }
+    .acc .meta { display:none; }
+    .tabs button { flex:none; padding:8px 22px; }
+    .ctl .btn { flex:none; padding:8px 16px; }
+  }
   #bar { color:var(--dim); font-size:12px; flex:none; padding:6px 2px 0; display:flex; gap:6px; align-items:center; }
   #bar .d { color:var(--dim); } #bar.live .d { color:var(--good); } #bar.live { color:var(--fg); }
   .empty { color:var(--dim); padding:10px 4px; }
@@ -348,7 +369,7 @@ PAGE = r"""<!DOCTYPE html>
   .btn.halt { color:var(--bad); }
   .btn.danger { color:var(--bad); }
   .acc.can { cursor:pointer; }
-  .acc.open { background:var(--row); }
+  .acc.open { background:var(--select); }
   .acts { display:flex; gap:6px; margin:8px 0 2px; }
   .acts .btn { padding:7px 4px; font-size:13px; }
   #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%);
@@ -365,7 +386,6 @@ PAGE = r"""<!DOCTYPE html>
   .ptop h1 span { color:var(--dim); }
   .pcard { background:var(--card); border:1px solid var(--edge); padding:22px 20px 20px; }
   .pcard h2 { font-size:23px; margin:0 0 4px; }
-  .pcard .sub { color:var(--dim); font-size:14px; margin:0 0 16px; }
   .steps { list-style:none; counter-reset:step; margin:0 0 20px; padding:0; }
   .steps li { counter-increment:step; display:flex; gap:12px; align-items:flex-start; padding:10px 0;
               border-top:1px solid var(--row); color:#d6d6d6; font-size:14px; line-height:1.45; }
@@ -388,9 +408,9 @@ PAGE = r"""<!DOCTYPE html>
   #pname { display:none; width:100%; margin:0 0 14px; font-family:inherit; font-size:16px; color:var(--fg);
            background:var(--field); border:1px solid #a0a0a0; border-radius:0; outline:none; padding:11px 12px; }
   body.renaming #pname { display:block; } body.renaming .asname { display:none; }
-  .go { display:block; width:100%; font-family:inherit; font-size:15px; color:#111;
+  #pgo { display:block; width:100%; font-family:inherit; font-size:15px; color:#111;
         background:#e6e6e6; border:1px solid #e6e6e6; border-radius:0; padding:13px; cursor:pointer; }
-  .go:disabled { background:var(--field); border-color:var(--field); color:var(--faint); cursor:default; }
+  #pgo:disabled { background:var(--field); border-color:var(--field); color:var(--faint); cursor:default; }
   #pstat { display:none; margin:14px 0 0; padding:10px 12px; background:var(--row); border-left:3px solid var(--select);
            color:#e0e0e0; font-size:14px; line-height:1.45; }
   #pstat.on { display:block; }
@@ -412,15 +432,14 @@ PAGE = r"""<!DOCTYPE html>
 <div id="pair">
   <div class="ptop"><img src="__ICON_URL__" alt=""><h1>NeverIdle <span>Remote</span></h1></div>
   <div class="pcard">
-    <h2>Connect your phone</h2>
-    <p class="sub">Keep an eye on your accounts from anywhere. No sign-up, nothing to install.</p>
+    <h2>Pair Device</h2>
     <ol class="steps">
-      <li><span>On your PC, open NeverIdle and go to <b><svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings → Remote → Pair Device</b>.</span></li>
-      <li><span>Scan the QR code it shows, or type its code below.</span></li>
-      <li><span>Check that both screens show the same 6-digit number, then click <b>Approve</b> on the PC.</span></li>
+      <li><span>Open Settings → Pair Device in NeverIdle.</span></li>
+      <li><span>Scan the QR code or enter the code below.</span></li>
+      <li><span>Approve on your PC only if both numbers match.</span></li>
     </ol>
     <div class="codebox" id="pcode"><input aria-label="Character 1" maxlength="8" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"><input aria-label="Character 2" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 3" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 4" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><span class="dash">–</span><input aria-label="Character 5" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 6" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 7" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 8" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
-    <div class="asname">Shows up on your PC as <b id="pshown"></b><button class="linkbtn" id="rename">Rename</button></div>
+    <div class="asname">Device name <b id="pshown"></b><button class="linkbtn" id="rename">Rename</button></div>
     <input id="pname" maxlength="40" autocomplete="off" placeholder="Name this device">
     <button class="go" id="pgo" disabled>Connect</button>
     <div id="pstat"></div>
@@ -430,12 +449,12 @@ PAGE = r"""<!DOCTYPE html>
     <details><summary>How is this kept private?</summary>
       <p>When you pair, your phone and PC agree on a secret key that never leaves them. The server in between only
          forwards scrambled data: it can tell when your PC is online, but not what is sent. Account cookies never
-         leave your PC. Remove a device any time in <svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings → Remote → Devices.</p></details>
+         leave your PC. Remove a device any time in <svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings → Devices.</p></details>
   </div>
 </div>
 <header><img src="__ICON_URL__" alt=""><h1>NeverIdle Remote</h1><span id="state" class="pill">…</span></header>
 <div id="msg"></div>
-<div class="tabs"><button class="on" data-v="home">Home</button><button data-v="stats">Stats</button></div>
+<div class="tabs"><button class="on" data-v="home">Home</button><button data-v="stats">Statistics</button><button data-v="monitor">Monitor</button></div>
 
 <div class="view on" id="v-home">
   <div class="ctl">
@@ -444,7 +463,7 @@ PAGE = r"""<!DOCTYPE html>
     <button class="btn danger" id="clall">✕ Close All</button>
   </div>
   <div class="card" id="accCard">
-    <div class="thead"><span class="n">Username · Game</span><span class="rt">Runtime</span><span class="on">Online</span></div>
+    <div class="thead"><span class="n">Username</span><span class="gamecol">Game</span><span class="rt">Runtime</span><span class="pidcol">PID</span><span class="on">Online</span></div>
     <div class="scroll" id="accs"><div class="empty">Loading…</div></div>
   </div>
   <div class="card" id="logCard">
@@ -459,11 +478,16 @@ PAGE = r"""<!DOCTYPE html>
 </div>
 
 <div class="view" id="v-stats">
-  <div class="scroll" style="display:flex;flex-direction:column;gap:8px">
-    <div class="title" style="margin:2px 2px 0">✦ STATISTICS <span class="sub">today · longest and last disconnect: all time</span></div>
+  <div class="scroll report">
     <div class="grid" id="stats"></div>
-    <div class="card"><div class="title">✦ PER ACCOUNT</div><div id="srows"></div></div>
+    <div class="data" id="srows"></div>
     <button class="chip unpair" id="unpair">Unpair This Device</button>
+  </div>
+</div>
+<div class="view" id="v-monitor">
+  <div class="scroll report">
+    <div class="grid" id="monitor"></div>
+    <div class="data" id="clients"></div>
   </div>
 </div>
 <div id="bar"><span class="d">●</span><span id="bartext">Connecting…</span></div>
@@ -501,10 +525,13 @@ const hp = new URLSearchParams(location.hash.slice(1));
 const qrCode = cleanCode(hp.get('pair') || '');
 if (location.hash) history.replaceState(null, '', location.pathname);
 
+const windows = /Windows/.test(navigator.userAgent);
+const pcName = hp.get('pc') || (paired && paired.pc);
 function deviceName() {
+  if (windows) return pcName || 'PC name (automatic)';
   const u = navigator.userAgent;
   const os = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? 'iPad'
-           : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Mac/.test(u) ? 'Mac' : /Linux/.test(u) ? 'Linux' : 'Device';
+           : /Android/.test(u) ? 'Android' : /Mac/.test(u) ? 'Mac' : /Linux/.test(u) ? 'Linux' : 'Device';
   const br = /Edg/.test(u) ? 'Edge' : /SamsungBrowser/.test(u) ? 'Samsung Internet' : /OPR\//.test(u) ? 'Opera'
            : /Firefox|FxiOS/.test(u) ? 'Firefox' : /Chrome|CriOS/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : 'Browser';
   return os + ' · ' + br;
@@ -551,7 +578,7 @@ $('pname').onkeydown = e => { if (e.key === 'Enter') { document.body.classList.r
 $('pname').onblur = () => { document.body.classList.remove('renaming'); $('pname').oninput(); };
 function showPair(msg, err) {
   document.body.classList.add('pairing');
-  if (!$('pname').value) $('pname').value = deviceName();
+  $('pname').placeholder = deviceName();
   $('pshown').textContent = myName();
   if (qrCode && !codeVal()) setCode(qrCode);
   updateGo();
@@ -565,7 +592,8 @@ async function startPair() {
   const code = codeVal();
   if (code.length !== 8) return;
   if (!window.isSecureContext || !crypto.subtle) { pstat('This page has to be opened over https.', true); return; }
-  const name = myName();
+  const usePcName = windows && !$('pname').value.trim();
+  const name = usePcName ? 'Windows PC' : myName();
   $('pgo').disabled = true; pstat('Connecting…');
   if (pairWs) pairWs.close();
   const kp = await crypto.subtle.generateKey({name: 'ECDH', namedCurve: 'P-256'}, false, ['deriveBits']);
@@ -581,7 +609,7 @@ async function startPair() {
       let m; try { m = JSON.parse(e.data); } catch (x) { return; }
       if (m.sys === 'pair' && !m.ok) fail(m.error || "That code didn't work.");
       else if (m.sys === 'pair') { pstat('Connected. Making a secure link…');
-                                   sendP({t: 'hello', name, commit: b64e(await sha(cat(myPub, myNonce)))}); }
+                                   sendP({t: 'hello', name, usePcName, commit: b64e(await sha(cat(myPub, myNonce)))}); }
       else if (m.sys === 'pc' && !m.online) fail('The PC went offline. Try again.');
       return;
     }
@@ -663,6 +691,7 @@ async function connect() {
 }
 function offline() {
   showMsg(`${paired ? paired.pc : 'Your PC'} isn't connected. Is NeverIdle open with Remote on?`);
+  $('bartext').textContent = 'Offline'; $('bar').className = '';
   $('state').textContent = '○ Offline'; $('state').className = 'pill';
 }
 // one encrypted request to the PC; resolves to {status, body}, or null if there's no answer
@@ -681,6 +710,7 @@ $('unpair').onclick = () => confirm('Unpair this device? You can pair it again w
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v));
+  if (b.dataset.v === 'monitor') { renderMonitor(null); tick(); }
 });
 $('q').oninput = () => { query = $('q').value.trim().toLowerCase(); renderLog(true); };
 $('who').onchange = () => { who = $('who').value; renderLog(true); };
@@ -762,7 +792,8 @@ function renderAccounts(d) {
   $('accs').innerHTML = d.accounts.length ? d.accounts.map(a => `
     <div class="acc${control ? ' can' : ''}${control && a.id === openAcc ? ' open' : ''}" data-id="${esc(a.id)}">
       <div class="top"><span class="n ${a.enabled ? '' : 'off'}">${esc(a.name)}${a.enabled ? '<span class="ck">✓</span>' : ''}</span>
-      <span class="rt">${esc(a.runtime)}</span><span class="on"><span class="dot ${a.presence}"></span></span></div>
+      <span class="gamecol">${esc(a.game)}</span>
+      <span class="rt">${esc(a.runtime)}</span><span class="pidcol">${esc(a.pid || '')}</span><span class="on"><span class="dot ${a.presence}"></span></span></div>
       <div class="meta ${a.tag}">${esc(a.game)}${a.pid ? ' · PID ' + a.pid : ''}</div>` +
       (control && a.id === openAcc ? `<div class="acts">
         <button class="btn" data-cmd="rejoin"${a.enabled ? '' : ' disabled'}>↻ Rejoin</button>
@@ -777,13 +808,44 @@ function renderAccounts(d) {
     sel.value = want.includes(who) ? who : '*'; who = sel.value;
   }
 }
+function table(headers, rows) {
+  const cells = (values, tag) => values.map(v => '<' + tag + '>' + esc(v) + '</' + tag + '>').join('');
+  return '<table><thead><tr>' + cells(headers, 'th') + '</tr></thead><tbody>' +
+    rows.map(([tag, values]) => '<tr class="' + esc(tag) + '">' + cells(values, 'td') + '</tr>').join('') +
+    '</tbody></table>';
+}
+function card(label, value, detail, graph = '') {
+  return '<div class="stat"><div class="v">' + esc(value) + '</div><div class="k">' + esc(label) +
+    '</div><div class="s">' + esc(detail) + '</div>' + graph + '</div>';
+}
 function renderStats(d) {
-  $('stats').innerHTML = d.stats.map(s => `<div class="stat"><div class="v c-${s.color}">${esc(s.value)}</div>
-    <div class="k">${esc(s.label)}</div><div class="s">${esc(s.sub)}</div></div>`).join('');
-  $('srows').innerHTML = d.stats_rows.map(r => `<div class="srow"><b class="${r.in_game ? 'good' : 'idle'}">${esc(r.name)}</b>
-    <span>Session <i>${esc(r.session)}</i></span><span>Today <i>${esc(r.play)}</i></span>
-    <span>Rejoins <i>${r.ok}</i></span><span>Failed <i>${r.fail}</i></span><span>Uptime <i>${esc(r.uptime)}</i></span>
-    <span>Last drop <i>${esc(r.last)}</i></span><span>Longest <i>${esc(r.longest)}</i></span><span>Avg recovery <i>${esc(r.rec)}</i></span></div>`).join('');
+  const details = ['play','last','longest'];
+  $('stats').innerHTML = d.stats.map(s => card(s.label, s.value,
+    details.includes(s.key) && !['never','—'].includes(s.value) ? s.sub : '')).join('');
+  $('srows').innerHTML = table(['Username','Session','Today','Rejoins','Failed','Uptime','Last Disconnect','Longest','Avg Recovery'],
+    d.stats_rows.map(r => [r.in_game ? 'good' : 'idle', [r.name,r.session,r.play,r.ok,r.fail,r.uptime,r.last,r.longest,r.rec]]));
+}
+function graph(values, percent) {
+  if (!values) return '';
+  const max = percent ? 100 : Math.max(1, ...values);
+  const points = values.map((v,i) => (90 - values.length + i) + ',' + (29 - 28 * Math.min(1, v/max)));
+  return '<svg viewBox="0 0 89 30" preserveAspectRatio="none" aria-hidden="true">' +
+    '<polyline fill="none" stroke="currentColor" vector-effect="non-scaling-stroke" stroke-width="1.5" points="' +
+    points.join(' ') + '"/></svg>';
+}
+function renderMonitor(m) {
+  if (!m) {
+    $('monitor').textContent = m === null ? 'Measuring…' : 'Update NeverIdle on your PC to use Monitor.';
+    $('clients').hidden = true;
+    return;
+  }
+  const labels = {clients:'Roblox Windows',cpu:'CPU, All Clients',mem:'Memory, All Clients',
+                  commit:'Commit, All Clients',gpu:'GPU, All Clients',io:'Read + Write'};
+  $('monitor').innerHTML = Object.entries(labels).map(([k,label]) =>
+    card(label, ...m.values[k], graph(m.history[k], k === 'cpu' || k === 'gpu'))).join('');
+  $('clients').hidden = false;
+  $('clients').innerHTML = table(['Account','State','PID','CPU','Memory','Commit','GPU','GPU Mem','Read','Write','Up'],
+    m.rows.length ? m.rows : [['idle',['No Roblox windows open']]]);
 }
 
 function renderControls(d) {
@@ -807,8 +869,7 @@ $('run').onclick = () => running ? (confirm('Stop auto-rejoin?') && send('stop',
 $('rjall').onclick = () => confirm('Rejoin every enabled account?') && send('rejoin_all', '', 'Rejoining all…');
 $('clall').onclick = () => confirm('Close ALL Roblox windows?' + (running ? ' Auto-rejoin will be stopped too.' : '')) &&
                            send('close_all', '', 'Closing all…');
-$('clr').onclick = () => confirm('Clear all activity logs? This deletes the saved history on the PC too.') &&
-                         send('clear_logs', '', 'Logs cleared');
+$('clr').onclick = () => send('clear_logs', '', 'Logs cleared');
 $('accs').onclick = e => {
   if (!control) return;
   const acc = e.target.closest('.acc'); if (!acc) return;
@@ -825,16 +886,18 @@ async function tick() {
   ticking = true;
   try {
     if (!pcOnline) return;
-    const r = await api('state', {since, boot, cleared});
+    const monitor = !document.hidden && $('v-monitor').classList.contains('on');
+    const r = await api('state', {since, boot, cleared, monitor});
     if (!r || r.status !== 200) throw new Error('bad response');
     const d = r.body;
     failed = 0; $('msg').style.display = 'none';
-    $('state').textContent = d.running ? '● LIVE' : '○ Idle';
+    $('state').textContent = paired.pc;
     $('state').className = 'pill' + (d.running ? ' live' : '');
-    $('bartext').textContent = d.bar; $('bar').className = d.running ? 'live' : '';
+    $('bartext').textContent = d.running ? 'Live' : 'Idle'; $('bar').className = d.running ? 'live' : '';
     renderControls(d);
     renderAccounts(d);
     renderStats(d);
+    if (monitor && $('v-monitor').classList.contains('on')) renderMonitor(d.monitor);
     if (d.reset) { logs = []; renderLog(true); }
     addLogs(d.logs);
     since = d.last; boot = d.boot; cleared = String(d.cleared);
@@ -843,7 +906,7 @@ async function tick() {
   } finally { ticking = false; }
 }
 function showMsg(t) { $('msg').textContent = t; $('msg').style.display = 'block'; }
-if (location.hash === '#stats') document.querySelector('[data-v=stats]').click();
+if (hp.has('stats')) document.querySelector('[data-v=stats]').click();
 if (qrCode || !paired) showPair(); else connect();
 setInterval(tick, 2000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && paired) { connect(); tick(); } });
