@@ -767,6 +767,7 @@ def load_config():
             "link_code": a.get("link_code", top_code) or "",
             "enabled": a.get("enabled", True),
             "fullscreen": bool(a.get("fullscreen", False)),
+            "fps_cap": fps_cap_value(a.get("fps_cap")),
         })
     if locked:  # keep the original before a save drops those accounts
         backup = CONFIG_PATH.with_name("config.undecryptable.json")
@@ -1671,6 +1672,95 @@ def kill(pid):
     KILLED_PIDS[pid] = time.time()
     for ev in KILL_WAKE:
         ev.set()
+
+
+# ------------------------------------------------------------------ FPS cap
+# Roblox has no per-window frame rate setting any more (its fast flag for it stopped working
+# in 2025, and the in-game cap is one setting shared by every window). So a capped window is
+# paused and let go in turn, the way FPS limiter tools do it: paused most of each 1/cap s,
+# then run for roughly one frame. Account caps apply even when the window has focus.
+FPS_CAPS = (0, 5, 10, 15, 20, 30, 60)  # 0 = no cap
+FPS_RUN_SEC = 0.008                # how long it runs each cycle: it finishes the frame it was
+#                                    waiting to draw (tested: 8 ms gives one frame per cycle)
+_PROCESS_SUSPEND_RESUME = 0x0800
+if os.name == "nt":
+    _ntdll = ctypes.WinDLL("ntdll")
+    _ntdll.NtSuspendProcess.argtypes = [ctypes.c_void_p]
+    _ntdll.NtResumeProcess.argtypes = [ctypes.c_void_p]
+    _ntdll.NtSuspendProcess.restype = ctypes.c_long
+    _ntdll.NtResumeProcess.restype = ctypes.c_long
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.OpenProcess.restype = ctypes.c_void_p
+    _k32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_ulong]
+    _k32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+
+def fps_cap_value(v):
+    """A saved cap, made safe: one of FPS_CAPS (anything else is no cap)."""
+    try:
+        v = int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+    return v if v in FPS_CAPS else 0
+
+
+def resume_all_roblox():
+    """Let go of every Roblox window, in case the app was ended mid-pause last time
+    (Task Manager, a crash). Harmless for windows that aren't paused."""
+    for p in roblox_pids():
+        h = _k32.OpenProcess(_PROCESS_SUSPEND_RESUME, False, p)
+        if h:
+            _ntdll.NtResumeProcess(h)
+            _k32.CloseHandle(h)
+
+
+class FpsLimiter:
+    """One small thread per capped Roblox window. set() is given {pid: cap} every couple
+    of seconds; windows that left it, or changed cap, are let go first."""
+
+    def __init__(self):
+        self.jobs = {}  # pid -> (cap, stop event, thread)
+
+    def set(self, want):
+        for pid, (cap, stop, thread) in list(self.jobs.items()):
+            if want.get(pid) != cap or not thread.is_alive():
+                stop.set()
+                del self.jobs[pid]
+        for pid, cap in want.items():
+            if cap and pid not in self.jobs:
+                stop = threading.Event()
+                t = threading.Thread(target=self._run, args=(pid, cap, stop), daemon=True)
+                self.jobs[pid] = (cap, stop, t)
+                t.start()
+
+    def stop_all(self):
+        """Let every window run freely again (waits for each to be resumed)."""
+        jobs, self.jobs = list(self.jobs.values()), {}
+        for _cap, stop, _t in jobs:
+            stop.set()
+        for _cap, _stop, t in jobs:
+            t.join(timeout=2)
+
+    @staticmethod
+    def _run(pid, cap, stop):
+        h = _k32.OpenProcess(_PROCESS_SUSPEND_RESUME, False, pid)
+        if not h:
+            return
+        paused = False
+        hold = max(0.0, 1 / cap - FPS_RUN_SEC)
+        try:
+            while not stop.is_set():
+                if _ntdll.NtSuspendProcess(h) != 0:
+                    return  # the window closed
+                paused = True
+                time.sleep(hold)  # high resolution on Windows (Python 3.11+)
+                _ntdll.NtResumeProcess(h)
+                paused = False
+                time.sleep(FPS_RUN_SEC)
+        finally:
+            if paused:
+                _ntdll.NtResumeProcess(h)
+            _k32.CloseHandle(h)
 
 
 def internet_ok():
@@ -3303,15 +3393,37 @@ class AccountDialog(tk.Toplevel):
         self.cookie.insert(0, acc.get("cookie", ""))
 
         self.enabled = acc.get("enabled", True)  # turned on/off from the main list, not here
-        self.fullscreen = tk.BooleanVar(value=acc.get("fullscreen", False))
-        ttk.Checkbutton(body, text="Launch Maximized", variable=self.fullscreen).grid(
-            row=7, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
 
         self.game = GameFrame(body, acc.get("place_id"), acc.get("link_code", ""))
         self.game.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(px(16), 0))
 
+        # one line under the game: Launch Maximized on the left, FPS Cap on the right
+        self.fullscreen = tk.BooleanVar(value=acc.get("fullscreen", False))
+        ttk.Checkbutton(body, text="Launch Maximized", variable=self.fullscreen).grid(
+            row=10, column=0, sticky="w", pady=(px(14), 0))
+        fps = ttk.Frame(body)
+        fps.grid(row=10, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
+        ttk.Label(fps, text="FPS Cap").pack(side="left", padx=(0, px(10)))
+        # ‹ 10 FPS ›: the arrows step through FPS_CAPS (Off, 5, 10, ...)
+        self.fps_cap = tk.StringVar()
+        self.fps_i = FPS_CAPS.index(fps_cap_value(acc.get("fps_cap")))
+
+        def step(d):
+            self.fps_i = min(len(FPS_CAPS) - 1, max(0, self.fps_i + d))
+            c = FPS_CAPS[self.fps_i]
+            self.fps_cap.set(f"{c} FPS" if c else "Off")
+            down.state(["disabled"] if self.fps_i == 0 else ["!disabled"])
+            up.state(["disabled"] if self.fps_i == len(FPS_CAPS) - 1 else ["!disabled"])
+
+        down = ttk.Button(fps, text="‹", width=2, command=lambda: step(-1))
+        down.pack(side="left")
+        ttk.Label(fps, textvariable=self.fps_cap, width=7, anchor="center").pack(side="left", padx=px(4))
+        up = ttk.Button(fps, text="›", width=2, command=lambda: step(1))
+        up.pack(side="left")
+        step(0)
+
         btns = ttk.Frame(body)
-        btns.grid(row=10, column=0, columnspan=2, sticky="e", pady=(px(18), px(0)))
+        btns.grid(row=11, column=0, columnspan=2, sticky="e", pady=(px(18), px(0)))
         ttk.Button(btns, text="Apply", command=self.save).pack(side="left")
         ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="left", padx=(px(8), 0))
         self.bind("<Escape>", lambda e: self.destroy())
@@ -3352,7 +3464,8 @@ class AccountDialog(tk.Toplevel):
             name = self.old_name or "account"
         self.result = {"name": name, "cookie": cookie, "place_id": place,
                        "link_code": code, "enabled": self.enabled,
-                       "fullscreen": self.fullscreen.get()}
+                       "fullscreen": self.fullscreen.get(),
+                       "fps_cap": FPS_CAPS[self.fps_i]}
         self.destroy()
 
 
@@ -3575,6 +3688,12 @@ class App(tk.Tk):
         self.after(200, self.drain)
         self.after(15000, self.tick_runtimes)
         self.after(5000, self.tick_stats)
+        self.fps_limiter = FpsLimiter()
+        try:
+            resume_all_roblox()  # nothing left paused by a previous run that was cut short
+        except Exception:
+            pass
+        self.after(2000, self.sync_fps_caps)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.in_tray = False
         self.tray_hint_shown = False
@@ -4437,6 +4556,19 @@ class App(tk.Tk):
         for i in ([acc_id] if acc_id else self.tree.get_children()):
             if self.tree.exists(i):
                 self.tree.set(i, "runtime", self.runtime_text(i))
+
+    def sync_fps_caps(self):
+        """Every 2 s: hand the FPS limiter each capped account's current Roblox window."""
+        want = {}
+        for a in self.snapshot_accounts():
+            cap, pid = a.get("fps_cap", 0), self.shown_pid(a["id"])
+            if cap and pid:
+                want[pid] = cap
+        try:
+            self.fps_limiter.set(want)
+        except Exception:
+            pass
+        self.after(2000, self.sync_fps_caps)
 
     def tick_runtimes(self):
         """Keep the runtime column counting up."""
@@ -6048,6 +6180,10 @@ class App(tk.Tk):
             self.engine.stop_evt.set()
         if getattr(self, "oneshot_stop", None):
             self.oneshot_stop.set()
+        try:
+            self.fps_limiter.stop_all()  # never leave a Roblox window paused
+        except Exception:
+            pass
         self.watcher.stop_evt.set()
         self.watcher.wake.set()
         try:
