@@ -19,6 +19,7 @@ Settings and accounts are saved to config.json next to this file.
 
 import base64
 import collections
+from contextlib import contextmanager
 import ctypes
 import hashlib
 import hmac
@@ -52,7 +53,7 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
 FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -769,10 +770,18 @@ def load_config():
             "fullscreen": bool(a.get("fullscreen", False)),
             "fps_cap": fps_cap_value(a.get("fps_cap")),
         })
+    web = remote_cfg(cfg.get("web"))
+    stored_web = cfg.get("web") or {}
+    credentials = [stored_web.get("token"), *(d["key"] for d in web["devices"])]
+    migrate = any(v and not v.startswith(DPAPI_PREFIX) for v in credentials)
+    try:
+        web = transform_remote(web, decrypt_cookie)
+    except (OSError, ValueError) as exc:
+        raise ValueError("Cannot unlock Remote credentials. Use the original Windows account or restore config.json.") from exc
     if locked:  # keep the original before a save drops those accounts
         backup = CONFIG_PATH.with_name("config.undecryptable.json")
         if not backup.exists():
-            backup.write_bytes(CONFIG_PATH.read_bytes())
+            backup.write_text(json.dumps({**cfg, "web": transform_remote(web, encrypt_cookie)}), encoding="utf-8")
     result = {
         "settings": fix_settings({**DEFAULT_SETTINGS, **cfg.get("settings", {})}),
         # always keep the built-in patterns; anything extra in config.json is added on top
@@ -789,11 +798,11 @@ def load_config():
                    if k in ("geometry", "zoomed")},
         # Remote: off by default. token = proves to the relay this PC owns its room;
         # devices = paired phones, each with its own key and role (view / control).
-        "web": remote_cfg(cfg.get("web", {})),
+        "web": web,
         # Discord: status on the profile and webhook alerts (webhook kept DPAPI-encrypted)
         "discord": discord_cfg(cfg.get("discord", {})),
     }
-    if plain_found:
+    if plain_found or migrate:
         save_config(result)  # encrypt cookies left in plain text by older versions
     return result
 
@@ -811,10 +820,16 @@ def remote_cfg(w):
     return out  # the old Wi-Fi view's "port", "key" and "control" are dropped
 
 
+def transform_remote(web, transform):
+    return {**web, "token": transform(web["token"]),
+            "devices": [{**d, "key": transform(d["key"])} for d in web["devices"]]}
+
+
 def save_config(cfg):
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     disk = {**cfg, "accounts": [{**a, "cookie": encrypt_cookie(a.get("cookie", ""))}
                                 for a in cfg.get("accounts", [])]}
+    disk["web"] = transform_remote(remote_cfg(cfg.get("web")), encrypt_cookie)
     tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + ".tmp")
     tmp.write_text(json.dumps(disk, indent=2), encoding="utf-8")
     os.replace(tmp, CONFIG_PATH)
@@ -1982,19 +1997,6 @@ def find_browser():
     return None
 
 
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def devtools_up(port):
-    try:
-        return requests.get(f"http://127.0.0.1:{port}/json/version", timeout=1).ok
-    except requests.RequestException:
-        return False
-
-
 class DevTools:
     """Minimal Chrome DevTools connection (one page or the whole browser)."""
 
@@ -2003,7 +2005,7 @@ class DevTools:
             import websocket  # pip install websocket-client
         except ImportError:
             raise RuntimeError("Run this first:  pip install websocket-client")
-        self.ws = websocket.create_connection(ws_url, timeout=10, suppress_origin=True)
+        self.ws = websocket.create_connection(ws_url, timeout=5, suppress_origin=True, redirect_limit=0, http_no_proxy=["127.0.0.1"])
         self.msg_id = 0
 
     def call(self, method, **params):
@@ -2023,108 +2025,75 @@ class DevTools:
             pass
 
 
-def start_profile_browser(profile, url="about:blank"):
-    """Open (or reuse) the Chrome window for this profile folder.
-    Returns (debug port, True if it was already open)."""
+@contextmanager
+def debug_browser(profile, url="about:blank", *, headless=False):
+    """Only attach to the loopback listener owned by our new Chromium process."""
     exe = find_browser()
     if not exe:
         raise RuntimeError("Couldn't find Chrome or Edge.")
     profile.mkdir(parents=True, exist_ok=True)
-    port_file = profile / "rejoiner_port.txt"
-    # Already open? A second launch with the same profile would just hand off to the
-    # running one and ignore our port, so reuse it instead.
+    args = [exe, f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check"]
+    setup_args = ["--headless=new"] if headless else []
+    proc = subprocess.Popen(args + setup_args + ["--remote-debugging-address=127.0.0.1",
+                                    "--remote-debugging-port=0", url], close_fds=True)
+    dt = None
     try:
-        port = int(port_file.read_text())
-    except (OSError, ValueError):
-        port = 0
-    if port and devtools_up(port):
-        return port, True
-    port = free_port()
-    port_file.write_text(str(port))
-    import subprocess
-    subprocess.Popen([exe, f"--user-data-dir={profile}", f"--remote-debugging-port={port}",
-                      "--no-first-run", "--no-default-browser-check", url], close_fds=True)
-    deadline = time.time() + 20
-    while not devtools_up(port):
-        if time.time() > deadline:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError("Close this account's browser window and try again.")
+            try:
+                port, path = (profile / "DevToolsActivePort").read_text("ascii").splitlines()
+                if (port.isdecimal() and re.fullmatch(r"/devtools/browser/[a-fA-F0-9-]+", path)
+                        and any(c.status == psutil.CONN_LISTEN and c.laddr == ("127.0.0.1", int(port))
+                                for c in psutil.Process(proc.pid).net_connections("tcp"))):
+                    dt = DevTools(f"ws://127.0.0.1:{port}{path}")
+                    break
+            except (OSError, ValueError, psutil.NoSuchProcess):
+                pass
+            time.sleep(0.2)
+        if dt is None:
             raise RuntimeError("The browser didn't start.")
-        time.sleep(0.3)
-    return port, False
-
-
-def page_devtools(port):
-    deadline = time.time() + 10
-    while time.time() < deadline:
+        yield dt, args
+    finally:
+        if dt:
+            try:
+                dt.call("Browser.close")
+            except Exception:
+                pass  # Chromium may disconnect before acknowledging the close.
+            dt.close()
         try:
-            targets = requests.get(f"http://127.0.0.1:{port}/json/list", timeout=3).json()
-        except (requests.RequestException, ValueError):
-            targets = []
-        page = next((t for t in targets if t.get("type") == "page"), None)
-        if page:
-            return DevTools(page["webSocketDebuggerUrl"])
-        time.sleep(0.3)
-    raise RuntimeError("Couldn't talk to the browser.")
+            proc.wait(timeout=5 if dt else 0)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            proc.wait(timeout=5)
 
 
 def open_browser_as(acc):
-    """Open a Chrome window logged in as this account (blocking; run in a thread)."""
-    port, already_open = start_profile_browser(BROWSER_DIR / acc["id"])
-    dt = page_devtools(port)
-    try:
-        # log in by putting the account's cookie into this profile, then open Roblox
-        dt.call("Network.setCookie", name=".ROBLOSECURITY", value=acc["cookie"],
-                domain=".roblox.com", path="/", secure=True, httpOnly=True,
-                expires=time.time() + 365 * 86400)
-        if already_open:
-            dt.call("Target.createTarget", url="https://www.roblox.com/home")
-        else:
-            dt.call("Page.navigate", url="https://www.roblox.com/home")
-    finally:
-        dt.close()
+    with debug_browser(BROWSER_DIR / acc["id"], headless=True) as (dt, args):
+        dt.call("Storage.setCookies", cookies=[{
+            "name": ".ROBLOSECURITY", "value": acc["cookie"], "domain": ".roblox.com",
+            "path": "/", "secure": True, "httpOnly": True, "expires": time.time() + 365 * 86400}])
+    subprocess.Popen(args + ["https://www.roblox.com/home"], close_fds=True)
 
 
 def login_with_browser(acc_id, cancelled, timeout=15 * 60):
-    """Open a fresh Chrome window on the Roblox login page and wait for you to log in.
-    Returns (cookie, roblox username), or None if the window was closed first.
-    The login is kept in that profile, so the Browser button reuses it later."""
-    profile = BROWSER_DIR / acc_id
-    port, _ = start_profile_browser(profile, "https://www.roblox.com/login")
-    deadline = time.time() + timeout
-    tried = set()
-    while time.time() < deadline and not cancelled.is_set():
-        time.sleep(1.5)
-        if not devtools_up(port):
-            return None  # closed without logging in
-        try:
-            dt = page_devtools(port)
-        except RuntimeError:
-            continue
-        try:
-            cookies = dt.call("Network.getCookies", urls=["https://www.roblox.com/"])["cookies"]
-        except Exception:
-            cookies = []
-        finally:
-            dt.close()
-        cookie = next((c["value"] for c in cookies if c["name"] == ".ROBLOSECURITY"), None)
-        if not cookie or cookie in tried:
-            continue
-        tried.add(cookie)
-        try:
-            name = get_user(cookie)["name"]
-        except Exception:
-            continue  # half-finished login, keep waiting
-        # Close that window. This does NOT log out: the cookie stays valid.
-        try:
-            ver = requests.get(f"http://127.0.0.1:{port}/json/version", timeout=3).json()
-            b = DevTools(ver["webSocketDebuggerUrl"])
+    with debug_browser(BROWSER_DIR / acc_id, "https://www.roblox.com/login") as (dt, _):
+        deadline = time.monotonic() + timeout
+        tried = set()
+        while time.monotonic() < deadline and not cancelled.wait(1):
             try:
-                b.call("Browser.close")
+                cookies = dt.call("Storage.getCookies")["cookies"]
             except Exception:
-                pass
-            b.close()
-        except Exception:
-            pass
-        return cookie, name
+                return None
+            cookie = next((c["value"] for c in cookies if c["name"] == ".ROBLOSECURITY"
+                           and c["domain"] in (".roblox.com", "www.roblox.com")), None)
+            if cookie and cookie not in tried:
+                tried.add(cookie)
+                try:
+                    return cookie, get_user(cookie)["name"]
+                except requests.RequestException:
+                    continue
     return None
 
 
@@ -2154,6 +2123,16 @@ def unb64u(text):
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
+def relay_origin(url):
+    url = url.rstrip("/")
+    if not re.fullmatch(r"https://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?", url):
+        raise ValueError("Remote requires an HTTPS relay origin.")
+    parsed = urlparse(url)
+    if not parsed.hostname or parsed.port == 0:
+        raise ValueError("Invalid relay host or port.")
+    return url
+
+
 class WebView:
     """Remote: a live mirror of the app on paired phones, through the relay. It reads the
     very same data the app's own screens use (account rows, statistics, activity log).
@@ -2173,7 +2152,7 @@ class WebView:
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # pip install cryptography
         self.AESGCM = AESGCM
         self.monitor = None
-        self.app, self.relay = app, relay.rstrip("/")
+        self.app, self.relay = app, relay_origin(relay)
         self.token = token
         self.room = hashlib.sha256(token.encode()).hexdigest()[:32]
         self.stop_evt = threading.Event()
@@ -2413,14 +2392,14 @@ class WebView:
 
     def run(self):
         import websocket  # pip install websocket-client
-        ws_url = (self.relay.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+        ws_url = (self.relay.replace("https://", "wss://", 1)
                   + f"/ws?role=pc&room={self.room}")
         wait, said_down = 2, False
         while not self.stop_evt.is_set():
             try:
                 # a free Render server sleeps when idle and takes up to a minute to wake up
                 self.ws = websocket.create_connection(
-                    ws_url, timeout=60, header=[f"Authorization: Bearer {self.token}"])
+                    ws_url, timeout=60, redirect_limit=0, header=[f"Authorization: Bearer {self.token}"])
                 self.ws.settimeout(25)
                 self.connected, wait = True, 2
                 if said_down:
@@ -5746,6 +5725,9 @@ class App(tk.Tk):
         self.persist()  # saves the generated token so this PC keeps its room
         try:
             self.web = WebView(self, w.get("relay") or REMOTE_RELAY, w["token"])
+        except ValueError as exc:
+            self.write_log(str(exc), level="error")
+            return
         except ImportError:
             self.write_log("Remote needs the cryptography package: pip install cryptography", level="error")
             return
@@ -5782,7 +5764,9 @@ class App(tk.Tk):
     def open_remote_page(self):
         # Fragments stay in the browser, outside the HTTP request.
         import webbrowser
-        relay = (self.cfg["web"].get("relay") or REMOTE_RELAY).rstrip("/")
+        if not self.web:
+            return
+        relay = relay_origin(self.cfg["web"].get("relay") or REMOTE_RELAY)
         webbrowser.open(relay + "/#pc=" + quote(socket.gethostname(), safe=""))
 
     def pair_device(self):
@@ -5801,7 +5785,7 @@ class App(tk.Tk):
         dark_titlebar(win)
         body = ttk.Frame(win, padding=px(18))
         body.pack(fill="both", expand=True)
-        relay = (self.cfg["web"].get("relay") or REMOTE_RELAY).rstrip("/")
+        relay = relay_origin(self.cfg["web"].get("relay") or REMOTE_RELAY)
         ttk.Label(body, text="Scan with your phone's camera", font=(FONT, 11)).pack()
         win.qr = tk.Label(body, bd=0, bg=BG)
         win.qr.pack(pady=(px(10), px(10)))
@@ -5849,7 +5833,7 @@ class App(tk.Tk):
         win = getattr(self, "pair_win", None)
         if not (win and win.winfo_exists()):
             return
-        relay = (self.cfg["web"].get("relay") or REMOTE_RELAY).rstrip("/")
+        relay = relay_origin(self.cfg["web"].get("relay") or REMOTE_RELAY)
         win.code.configure(text=f"{code[:4]}-{code[4:]}")
         win.until = time.time() + PAIR_SECONDS
         win.status.configure(text="Waiting for your phone…", fg=FG)

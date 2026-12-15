@@ -1,6 +1,14 @@
-requests
-psutil
-websocket-client  # "Browser" / "Log in with browser" features, and Remote
-Pillow            # the gear/chart icons and the Remote QR code (optional)
-cryptography      # Remote: end-to-end encryption
-qrcode            # Remote: QR code for the link (optional: falls back to just the link)
+requests==2.34.2
+charset-normalizer==3.5.3
+idna==3.22
+urllib3==2.8.1
+certifi==2026.11.20
+psutil==7.2.2
+websocket-client==1.9.2
+pillow==13.0.0
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12
+qrcode==8.2
+colorama==0.4.6
+typing-extensions==4.15.0 ; python_version < "3.13"
