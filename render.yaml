@@ -1,4 +1,4 @@
-# Render Blueprint: deploys the NeverIdle Remote server (remote/relay.py) on Render's free plan.
+# Render Blueprint: deploys the AltBloxer Remote server (remote/relay.py) on Render's free plan.
 # Render dashboard -> New -> Blueprint -> pick this repo -> Apply.
 services:
   - type: web

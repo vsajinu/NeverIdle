@@ -1,6 +1,6 @@
-"""NeverIdle Remote relay.
+"""AltBloxer Remote relay.
 
-Serves the Remote page and passes messages between NeverIdle on a PC and the phones paired
+Serves the Remote page and passes messages between AltBloxer on a PC and the phones paired
 with it. Everything a PC and its phones say to each other is end-to-end encrypted with a
 key per phone, agreed at pairing (ECDH P-256, commit-then-reveal, a 6-digit check code the
 user compares, and Approve on the PC). This server can't read or change any of it: it only
@@ -250,8 +250,8 @@ PAGE = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#292929">
-<title>NeverIdle Remote</title>
-<meta name="apple-mobile-web-app-title" content="NeverIdle">
+<title>AltBloxer Remote</title>
+<meta name="apple-mobile-web-app-title" content="AltBloxer">
 <link rel="icon" type="image/png" href="/icon.png">
 <link rel="apple-touch-icon" href="/icon.png">
 <style>
@@ -410,12 +410,12 @@ PAGE = r"""<!DOCTYPE html>
 </style></head>
 <body>
 <div id="pair">
-  <div class="ptop"><img src="/icon.png" alt=""><h1>NeverIdle <span>Remote</span></h1></div>
+  <div class="ptop"><img src="/icon.png" alt=""><h1>AltBloxer <span>Remote</span></h1></div>
   <div class="pcard">
     <h2>Connect your phone</h2>
     <p class="sub">Keep an eye on your accounts from anywhere. No sign-up, nothing to install.</p>
     <ol class="steps">
-      <li><span>On your PC, open NeverIdle and go to <b><svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings → Remote → Pair Device</b>.</span></li>
+      <li><span>On your PC, open AltBloxer and go to <b><svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings → Remote → Pair Device</b>.</span></li>
       <li><span>Scan the QR code it shows, or type its code below.</span></li>
       <li><span>Check that both screens show the same 6-digit number, then click <b>Approve</b> on the PC.</span></li>
     </ol>
@@ -426,14 +426,14 @@ PAGE = r"""<!DOCTYPE html>
     <div id="pstat"></div>
   </div>
   <div class="pfoot">
-    <p>No NeverIdle yet? <a href="https://github.com/vsajinu/NeverIdle/releases/latest" target="_blank" rel="noopener">Get it for Windows</a></p>
+    <p>No AltBloxer yet? <a href="https://github.com/vsajinu/NeverIdle/releases/latest" target="_blank" rel="noopener">Get it for Windows</a></p>
     <details><summary>How is this kept private?</summary>
       <p>When you pair, your phone and PC agree on a secret key that never leaves them. The server in between only
          forwards scrambled data: it can tell when your PC is online, but not what is sent. Account cookies never
          leave your PC. Remove a device any time in <svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings → Remote → Devices.</p></details>
   </div>
 </div>
-<header><img src="/icon.png" alt=""><h1>NeverIdle Remote</h1><span id="state" class="pill">…</span></header>
+<header><img src="/icon.png" alt=""><h1>AltBloxer Remote</h1><span id="state" class="pill">…</span></header>
 <div id="msg"></div>
 <div class="tabs"><button class="on" data-v="home">Home</button><button data-v="stats">Stats</button></div>
 
@@ -662,7 +662,7 @@ async function connect() {
   };
 }
 function offline() {
-  showMsg(`${paired ? paired.pc : 'Your PC'} isn't connected. Is NeverIdle open with Remote on?`);
+  showMsg(`${paired ? paired.pc : 'Your PC'} isn't connected. Is AltBloxer open with Remote on?`);
   $('state').textContent = '○ Offline'; $('state').className = 'pill';
 }
 // one encrypted request to the PC; resolves to {status, body}, or null if there's no answer
@@ -839,7 +839,7 @@ async function tick() {
     addLogs(d.logs);
     since = d.last; boot = d.boot; cleared = String(d.cleared);
   } catch (e) {
-    if (++failed >= 2) showMsg("The PC isn't answering. Is NeverIdle still open?");
+    if (++failed >= 2) showMsg("The PC isn't answering. Is AltBloxer still open?");
   } finally { ticking = false; }
 }
 function showMsg(t) { $('msg').textContent = t; $('msg').style.display = 'block'; }

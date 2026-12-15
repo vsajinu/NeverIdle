@@ -1,5 +1,5 @@
 """
-NeverIdle - Roblox multi-account auto rejoiner (Windows desktop app)
+AltBloxer - Roblox multi-account auto rejoiner (Windows desktop app)
 
 - Add accounts by cookie, give each one its own game:
     * public game (place ID or game link), or
@@ -51,14 +51,16 @@ except ImportError:
     messagebox.showerror("Missing packages", "Run this first:\n\npip install requests psutil")
     sys.exit(1)
 
-APP_TITLE = "NeverIdle"
+APP_TITLE = "AltBloxer"
+OLD_TITLE = "NeverIdle"  # the name before; its Start With Windows entry is still honoured
 APP_VERSION = "1.1.1"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
-FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
+FROZEN = getattr(sys, "frozen", False)  # running as the installed AltBloxer.exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 RES = Path(getattr(sys, "_MEIPASS", HERE))  # bundled files (logo) inside the exe build
 _LOCAL = Path(os.environ.get("LOCALAPPDATA", str(HERE)))
-DATA_DIR = _LOCAL / "NeverIdle"               # accounts, stats, logs, browser profiles
+DATA_DIR = _LOCAL / "NeverIdle"               # accounts, stats, logs, browser profiles (kept from
+#                                              before the AltBloxer rename, so nothing has to move)
 OLD_DATA_DIR = _LOCAL / "RobloxAutoRejoiner"  # where versions before 1.0 kept them
 CONFIG_PATH = DATA_DIR / "config.json"
 LOG_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "logs"
@@ -320,7 +322,7 @@ APP_LOGO = RES / "logo-icon.png"   # same logo as an image (setup wizard)
 
 
 def launch_command(minimized=False):
-    """The command that starts this app: NeverIdle.exe, or pythonw + this script."""
+    """The command that starts this app: AltBloxer.exe, or pythonw + this script."""
     if FROZEN:
         cmd = f'"{sys.executable}"'
     else:
@@ -333,12 +335,17 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def startup_enabled():
-    """True if NeverIdle starts when you log in to Windows."""
+    """True if AltBloxer starts when you log in to Windows."""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            winreg.QueryValueEx(k, APP_TITLE)
-        return True
+            for name in (APP_TITLE, OLD_TITLE):
+                try:
+                    winreg.QueryValueEx(k, name)
+                    return True
+                except OSError:
+                    pass
+        return False
     except OSError:
         return False
 
@@ -346,18 +353,18 @@ def startup_enabled():
 def set_startup(on):
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-        if on:
-            winreg.SetValueEx(k, APP_TITLE, 0, winreg.REG_SZ, launch_command(minimized=True))
-        else:
+        for name in ((OLD_TITLE,) if on else (APP_TITLE, OLD_TITLE)):
             try:
-                winreg.DeleteValue(k, APP_TITLE)
+                winreg.DeleteValue(k, name)
             except FileNotFoundError:
                 pass
+        if on:
+            winreg.SetValueEx(k, APP_TITLE, 0, winreg.REG_SZ, launch_command(minimized=True))
 
 
 def migrate_data():
     """Versions before 1.0 kept their data in %LOCALAPPDATA%/RobloxAutoRejoiner and
-    config.json next to the script. Move both to %LOCALAPPDATA%/NeverIdle, once."""
+    config.json next to the script. Move both to %LOCALAPPDATA%/AltBloxer, once."""
     import shutil
     if OLD_DATA_DIR.exists() and not DATA_DIR.exists():
         try:
@@ -372,7 +379,7 @@ def migrate_data():
 
 
 def already_running():
-    """True if NeverIdle is already open; that window is brought to the front instead."""
+    """True if AltBloxer is already open; that window is brought to the front instead."""
     global _app_mutex
     k = ctypes.windll.kernel32
     k.CreateMutexW.restype = ctypes.c_void_p
@@ -1193,27 +1200,27 @@ def fmt_cpu(p):
 
 # ===================================================================== discord
 # Two optional extras, both off until turned on in the Discord window:
-#  * Status: "Playing NeverIdle" on the user's Discord profile, through the Discord app on
+#  * Status: "Playing AltBloxer" on the user's Discord profile, through the Discord app on
 #    this PC (its local pipe; nothing goes over the internet from here).
 #  * Alerts: messages in a channel of the user's choosing, through a webhook they paste.
-DISCORD_APP_ID = ""  # Discord Developer Portal -> the "NeverIdle" application -> Application ID
+DISCORD_APP_ID = "1582479589614166068"  # Discord Developer Portal -> the "AltBloxer" application -> Application ID
 DISCORD_LOGO_PNG = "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"
 WEBHOOK_RE = re.compile(r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+")
 # kind -> (label in the window, hint, colour, on by default, mention the user)
 ALERT_KINDS = {
     "disconnect": ("Disconnected", "Kicked, the server shut down, an error code or the connection dropped.",
                    0xF87171, True, True),
-    "crash": ("Crashed Or Closed", "A Roblox window closed without NeverIdle closing it.", 0xF87171, True, True),
+    "crash": ("Crashed Or Closed", "A Roblox window closed without AltBloxer closing it.", 0xF87171, True, True),
     "frozen": ("Froze", "A window stopped responding (\"Not Responding\").", 0xFBBF24, True, True),
-    "failed": ("Rejoin Failed", "A rejoin didn't get back in; NeverIdle tries again later.", 0xF87171, True, True),
+    "failed": ("Rejoin Failed", "A rejoin didn't get back in; AltBloxer tries again later.", 0xF87171, True, True),
     "rejoined": ("Back In Game", "Rejoined after a disconnect, with how long it took.", 0x34D399, False, False),
     "joined": ("Joined A Game", "Any window getting into a game, rejoins included.", 0x60A5FA, False, False),
 }
 
 
 def webhook_avatar():
-    """{"avatar_url": the NeverIdle logo, as served by the Remote site} - or nothing."""
-    return {"avatar_url": REMOTE_RELAY.rstrip("/") + "/icon.png"} if REMOTE_RELAY.startswith("https://") else {}
+    """{"avatar_url": the AltBloxer logo, as served by the Remote site} - or nothing."""
+    return {"avatar_url": REMOTE_RELAY.rstrip("/") + ICON_PATH} if REMOTE_RELAY.startswith("https://") else {}
 
 
 def discord_cfg(d):
@@ -1266,7 +1273,7 @@ class DiscordAlerts:
             for _ in range(3):
                 try:
                     r = requests.post(webhook, json=payload, timeout=10,
-                                      headers={"User-Agent": f"NeverIdle/{APP_VERSION}"})
+                                      headers={"User-Agent": f"AltBloxer/{APP_VERSION}"})
                     if r.status_code == 429:  # rate limited: wait as long as Discord says
                         time.sleep(min(float(r.json().get("retry_after", 2)), 30))
                         continue
@@ -1282,7 +1289,7 @@ class DiscordAlerts:
 
 
 class DiscordPresence:
-    """"Playing NeverIdle" on the user's Discord profile, through the Discord app's local
+    """"Playing AltBloxer" on the user's Discord profile, through the Discord app's local
     pipe ("discord-ipc-N"). set(details, state, start) from the Tk thread; the
     thread (re)connects when Discord is open and clears the status when turned off."""
 
@@ -1351,9 +1358,12 @@ class DiscordPresence:
                 continue  # Discord isn't open: try again in 30 s
             details, state, start = want
             activity = {"details": details, "state": state,
-                        "assets": {"large_image": "logo", "large_text": f"NeverIdle {APP_VERSION}"}}
+                        "assets": {"large_image": REMOTE_RELAY + ICON_PATH, "large_text": f"AltBloxer {APP_VERSION}"}}
             if start:
                 activity["timestamps"] = {"start": int(start)}
+            # Discord shows buttons to everyone else, not to you on your own profile
+            activity["buttons"] = [{"label": "Get AltBloxer",
+                                    "url": f"https://github.com/{GITHUB_REPO}/releases/latest"}]
             try:
                 self._frame(1, {"cmd": "SET_ACTIVITY", "nonce": uuid.uuid4().hex,
                                 "args": {"pid": os.getpid(), "activity": activity}})
@@ -1522,7 +1532,7 @@ def internet_ok():
 # Settings -> Roblox Version. Newest launches through Roblox's own launcher, which updates
 # first. Previous runs the version before the newest, straight from a saved copy.
 # Roblox deletes the old version when it updates and no longer publishes old version ids
-# (its deploy history says "version-hidden"), so NeverIdle keeps its own copy of each
+# (its deploy history says "version-hidden"), so AltBloxer keeps its own copy of each
 # version it finds installed, the newest two.
 ROBLOX_VERSIONS_DIR = _LOCAL / "Roblox" / "Versions"
 SAVED_VERSIONS_DIR = DATA_DIR / "RobloxVersions"
@@ -1634,7 +1644,7 @@ def launch_roblox(uri, settings):
             return folder, f"on the previous Roblox version ({version_label(prev)})"
         os.startfile(uri)
         return None, ("on the newest Roblox version: no previous version is saved yet "
-                      "(NeverIdle saves one when Roblox updates)")
+                      "(AltBloxer saves one when Roblox updates)")
     try:
         save_installed_versions()  # the launcher may update now and delete this version
     except Exception:
@@ -1878,11 +1888,12 @@ def remove_browser_profile(acc_id):
 
 
 # ========================================================================= remote
-# Remote: watch and control NeverIdle from a phone, anywhere. The app keeps one outgoing
+# Remote: watch and control AltBloxer from a phone, anywhere. The app keeps one outgoing
 # WebSocket to the relay (remote/relay.py, hosted at REMOTE_RELAY), which also serves the
 # Remote page. Nothing listens on this PC. The page and the app encrypt everything with
 # AES-256-GCM with a key per paired device, agreed at pairing, so the relay can't read or
 # fake anything it passes along.
+ICON_PATH = "/icon.png?v=2"  # bump v when the logo changes (Discord caches images by address)
 REMOTE_RELAY = "https://neveridle-remote.onrender.com"  # where remote/relay.py runs ("relay" in config overrides)
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I to mix up
 PAIR_SECONDS = 120
@@ -1996,7 +2007,7 @@ class WebView:
         if op != "cmd":
             return 400, {"error": "unknown request"}
         if not control:
-            return 403, {"error": "This device is View only. Give it Control in the app: ⚙ Settings → Remote → Devices."}
+            return 403, {"error": "This device is View only. Give it Control in the app: Settings → Remote → Devices."}
         # a command must be fresh and new: the relay can't read one, but it could resend it
         now, rid = time.time(), str(req.get("id", ""))
         try:
@@ -3049,7 +3060,7 @@ class GameFrame(ttk.Frame):
         super().__init__(master)
         self.columnconfigure(0, weight=1)
         self.mode = tk.StringVar(value="private" if link_code else "public")
-        ttk.Label(self, text="🎮  Game").grid(row=0, column=0, sticky="w")
+        ttk.Label(self, text="Game").grid(row=0, column=0, sticky="w")
         pick = ttk.Frame(self)
         pick.grid(row=0, column=1, sticky="e", padx=(px(16), 0))
         ttk.Radiobutton(pick, text="Public Game", variable=self.mode, value="public",
@@ -3127,13 +3138,13 @@ class AccountDialog(tk.Toplevel):
 
         # the name is always the account's Roblox username (read from the cookie)
         self.old_name = acc.get("name", "")
-        ttk.Label(body, text="👤  Username").grid(row=0, column=0, sticky="w")
+        ttk.Label(body, text="Username").grid(row=0, column=0, sticky="w")
         self.name = ttk.Label(body, text=self.old_name or "(filled in from the cookie)",
                               foreground=FG if self.old_name else FG_DIM)
         self.name.grid(row=0, column=1, sticky="e", padx=(px(16), 0))
         hint(1, "Always the Roblox username, read from the cookie.")
 
-        ttk.Label(body, text="🍪  Cookie").grid(row=2, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Label(body, text="Cookie").grid(row=2, column=0, sticky="w", pady=(px(14), 0))
         tools = ttk.Frame(body)
         tools.grid(row=2, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
         self.show = tk.BooleanVar()
@@ -3146,11 +3157,11 @@ class AccountDialog(tk.Toplevel):
         self.cookie.insert(0, acc.get("cookie", ""))
 
         self.enabled = tk.BooleanVar(value=acc.get("enabled", True))
-        ttk.Checkbutton(body, text="⏻  Enabled", variable=self.enabled).grid(
+        ttk.Checkbutton(body, text="Enabled", variable=self.enabled).grid(
             row=5, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
         hint(6, "Auto-rejoin keeps enabled accounts in game.")
         self.fullscreen = tk.BooleanVar(value=acc.get("fullscreen", False))
-        ttk.Checkbutton(body, text="⛶  Launch Maximized", variable=self.fullscreen).grid(
+        ttk.Checkbutton(body, text="Launch Maximized", variable=self.fullscreen).grid(
             row=7, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
         hint(8, "Its Roblox window fills the screen.")
 
@@ -3234,9 +3245,9 @@ class OnboardingWizard(tk.Toplevel):
         nav.pack(fill="x", pady=(px(14), 0))
         self.steps = tk.Label(nav, bg=BG, fg=FG_DIM, font=(FONT, 9))
         self.steps.pack(side="left")
-        self.next_btn = ttk.Button(nav, text="Next  →", style="Accent.TButton", command=self.next)
+        self.next_btn = ttk.Button(nav, text="Next", style="Accent.TButton", command=self.next)
         self.next_btn.pack(side="right")
-        self.back_btn = ttk.Button(nav, text="←  Back", command=self.back)
+        self.back_btn = ttk.Button(nav, text="Back", command=self.back)
         self.back_btn.pack(side="right", padx=(0, px(8)))
         self.pages = [self.page_welcome, self.page_accounts, self.page_options, self.page_done]
         self.page = 0
@@ -3280,11 +3291,11 @@ class OnboardingWizard(tk.Toplevel):
         else:
             self.back_btn.pack_forget()
         if last:
-            self.next_btn.configure(text="Finish  ✓")
+            self.next_btn.configure(text="Finish")
         elif self.page == 1 and not self.app.snapshot_accounts():
-            self.next_btn.configure(text="Skip For Now  →")
+            self.next_btn.configure(text="Skip For Now")
         else:
-            self.next_btn.configure(text="Next  →" if self.page else "Get Started  →")
+            self.next_btn.configure(text="Next" if self.page else "Get Started")
 
     def next(self):
         if self.page == len(self.pages) - 1:
@@ -3319,13 +3330,13 @@ class OnboardingWizard(tk.Toplevel):
     def page_accounts(self):
         self.label("Add Your Accounts", 16, bold=True)
         self.label("Log in with a browser (easiest), or paste a .ROBLOSECURITY cookie. You'll pick each "
-                   "account's game as you add it. You can add more later with ＋ Add.",
+                   "account's game as you add it. You can add more later with Add.",
                    10, FG_DIM, pady=(px(4), px(14)))
         btns = tk.Frame(self.content, bg=BG)
         btns.pack(fill="x")
-        ttk.Button(btns, text="🌐  Log In With Browser", style="Accent.TButton",
+        ttk.Button(btns, text="Log In With Browser", style="Accent.TButton",
                    command=self.app.add_via_browser).pack(side="left")
-        ttk.Button(btns, text="🍪  Add With Cookie", command=self.add_cookie).pack(side="left", padx=(px(8), 0))
+        ttk.Button(btns, text="Add With Cookie", command=self.add_cookie).pack(side="left", padx=(px(8), 0))
         self.label("ADDED SO FAR", 9, FG, bold=True, pady=(px(18), px(4)))
         self.added = self.label("", 10)
         self.refresh_added()
@@ -3342,31 +3353,31 @@ class OnboardingWizard(tk.Toplevel):
             f"\n…and {len(names) - 8} more" if len(names) > 8 else "") if names else "None yet.",
             fg=FG if names else FG_DIM)
         if names and self.next_btn.cget("text").startswith("Skip"):
-            self.next_btn.configure(text="Next  →")
+            self.next_btn.configure(text="Next")
         self.after(700, self.refresh_added)
 
     def page_options(self):
         self.label("A Few Options", 16, bold=True)
-        self.label("You can change these any time in ⚙ Settings.", 10, FG_DIM, pady=(px(4), px(4)))
-        self.check("🖥  Start With Windows", "Opens NeverIdle (minimized) when you log in to Windows.",
+        self.label("You can change these any time in Settings.", 10, FG_DIM, pady=(px(4), px(4)))
+        self.check("Start With Windows", "Opens AltBloxer (minimized) when you log in to Windows.",
                    startup_enabled, lambda: self.app.set_startup(not startup_enabled()))
-        self.check("▶  Start Rejoining When NeverIdle Opens",
+        self.check("Start Rejoining When AltBloxer Opens",
                    "Presses start for you, so it keeps going on its own after a restart.",
                    lambda: self.app.cfg["settings"].get("auto_start", False), self.app.flip_auto_start)
-        self.check("📱  Remote", "See and control NeverIdle from your phone, anywhere. The link is in ⚙ Settings.",
+        self.check("Remote", "See and control AltBloxer from your phone, anywhere. Pair it in Settings.",
                    lambda: bool(self.app.cfg["web"].get("enabled")),
                    lambda: self.app.set_phone_view(not self.app.cfg["web"].get("enabled")))
 
     def page_done(self):
-        self.label("You're All Set 🎉", 18, bold=True)
+        self.label("You're All Set", 18, bold=True)
         self.label("Here's the short version:", 10, FG_DIM, pady=(px(4), px(14)))
-        for line in ("▶  Start keeps every enabled account in game, rejoining whenever one drops.",
+        for line in ("Start keeps every enabled account in game, rejoining whenever one drops.",
                      "Kill closes the accounts you select (select all, then kill, closes every window).",
-                     "📊  The chart button shows uptime, rejoins and recovery times.",
-                     "⚙  Settings has the Remote link, timings, startup options and this wizard."):
+                     "The Information button shows uptime, rejoins and recovery times.",
+                     "Settings has Remote pairing, timings, startup options and this wizard."):
             self.label(line, 10, pady=(0, px(8)))
         if not self.app.snapshot_accounts():
-            self.label("No accounts yet - add them any time with ＋ Add.", 10, YELLOW, pady=(px(8), 0))
+            self.label("No accounts yet - add them any time with Add.", 10, YELLOW, pady=(px(8), 0))
 
 
 class App(tk.Tk):
@@ -3613,26 +3624,26 @@ class App(tk.Tk):
                         padx=(0 if col == 0 else gap // 2, 0 if col + span == 2 else gap // 2),
                         pady=(top, gap))
 
-        self.start_btn = ttk.Button(side, text="▶  Start", command=self.start, style="Accent.TButton")
+        self.start_btn = ttk.Button(side, text="Start", command=self.start, style="Accent.TButton")
         place(self.start_btn, 0, 0)
-        self.stop_btn = ttk.Button(side, text="■  Stop", command=self.stop, state="disabled",
+        self.stop_btn = ttk.Button(side, text="Stop", command=self.stop, state="disabled",
                                    style="Danger.TButton")
         place(self.stop_btn, 0, 1)
         self.kill_btn = ttk.Button(side, text="Kill", command=self.kill_selected, style="Danger.TButton")
         place(self.kill_btn, 1, 0, span=2)
 
-        tk.Label(side, text="✦ ACCOUNTS", bg=BG, fg=FG, font=(FONT, 9), anchor="w").grid(
+        tk.Label(side, text="ACCOUNTS", bg=BG, fg=FG, font=(FONT, 9), anchor="w").grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(px(10), px(4)))
-        self.add_btn = ttk.Button(side, text="＋  Add  ▾", command=self.show_add_menu)
+        self.add_btn = ttk.Button(side, text="Add  ▾", command=self.show_add_menu)
         place(self.add_btn, 3, 0)
         self.add_menu = DarkMenu(self)
-        self.add_menu.add_command(label="🍪  Add With Cookie", command=self.add)
-        self.add_menu.add_command(label="🌐  Log In With Browser", command=self.add_via_browser)
-        buttons = [("✎  Edit", self.edit), ("✕  Remove", self.remove), ("⏻  On / Off", self.toggle),
-                   ("☑  Select All", self.select_all), ("🌐  Browser", self.open_browser)]
+        self.add_menu.add_command(label="Add With Cookie", command=self.add)
+        self.add_menu.add_command(label="Log In With Browser", command=self.add_via_browser)
+        buttons = [("Edit", self.edit), ("Remove", self.remove), ("On / Off", self.toggle),
+                   ("Select All", self.select_all), ("Browser", self.open_browser)]
         for n, (text, cmd) in enumerate(buttons, start=1):
             place(ttk.Button(side, text=text, command=cmd), 3 + n // 2, n % 2)
-        place(ttk.Button(side, text="⟳  Launch Selected", command=self.rejoin_selected), 6, 0, span=2)
+        place(ttk.Button(side, text="Launch Selected", command=self.rejoin_selected), 6, 0, span=2)
 
         self.hide_names = tk.BooleanVar(value=self.cfg["hide_usernames"])
         hide = tk.Label(side, text="  Hide Usernames", font=(FONT, 9), bg=BG, fg=FG, compound="left",
@@ -3869,10 +3880,9 @@ class App(tk.Tk):
                       highlightcolor=ACCENT)
         # buttons are packed first (right to left), so when it's narrow the search box shrinks
         self.log_search_wrap = sw
-        tk.Label(sw, text="🔍", bg=FIELD, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(6), 0))
         self.log_search = tk.Entry(sw, bg=FIELD, fg=FG, insertbackground=FG, relief="flat", bd=0,
                                    font=(FONT, 9), width=22)
-        self.log_search.pack(side="left", padx=(px(4), px(6)), pady=px(3))
+        self.log_search.pack(side="left", padx=(px(8), px(6)), pady=px(3))
         hint = tk.Label(sw, text="Search Events…", bg=FIELD, fg="#8a8a8a", font=(FONT, 9))
 
         def placeholder(_e=None):
@@ -4101,13 +4111,13 @@ class App(tk.Tk):
         if e is None:
             return
         menu = DarkMenu(self)
-        menu.add_command("📋  Copy Message", lambda: self.copy_log_line(event, whole=False))
-        menu.add_command("📄  Copy Full Line", lambda: self.copy_log_line(event, whole=True))
+        menu.add_command("Copy Message", lambda: self.copy_log_line(event, whole=False))
+        menu.add_command("Copy Full Line", lambda: self.copy_log_line(event, whole=True))
         if e["n"] and self.log_account != e["n"]:
-            menu.add_command(f"👤  Show Only {self.shown_name(e['n'])}",
+            menu.add_command(f"Show Only {self.shown_name(e['n'])}",
                              lambda: self.set_log_account(e["n"]))
         if self.log_account is not None:
-            menu.add_command("👥  Show All Accounts", lambda: self.set_log_account(None))
+            menu.add_command("Show All Accounts", lambda: self.set_log_account(None))
         menu.tk_popup(event.x_root, event.y_root)
 
     def clear_logs(self, confirm=True, source=None):
@@ -4149,7 +4159,7 @@ class App(tk.Tk):
         folder = Path.home() / "Downloads"
         if not folder.is_dir():
             folder = Path.home() / "Desktop"
-        path = folder / f"neveridle-activity-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+        path = folder / f"altbloxer-activity-{time.strftime('%Y%m%d-%H%M%S')}.txt"
         try:
             path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         except OSError as e:
@@ -4305,6 +4315,18 @@ class App(tk.Tk):
                 return ""
         return fmt_dur(time.time() - started)
 
+    def window_started(self, acc_id):
+        """When this account's current Roblox window opened (None if it has none)."""
+        pid = self.shown_pid(acc_id)
+        if not pid:
+            return None
+        if pid not in self.pid_started:
+            try:
+                self.pid_started[pid] = psutil.Process(pid).create_time()
+            except psutil.Error:
+                return None
+        return self.pid_started[pid]
+
     def update_runtime(self, acc_id=None):
         for i in ([acc_id] if acc_id else self.tree.get_children()):
             if self.tree.exists(i):
@@ -4423,11 +4445,11 @@ class App(tk.Tk):
         except Exception:
             return
         label, _hint, color, _default, ping = ALERT_KINDS[kind]
-        payload = {"username": "NeverIdle", **webhook_avatar(), "allowed_mentions": {"parse": []},
+        payload = {"username": "AltBloxer", **webhook_avatar(), "allowed_mentions": {"parse": []},
                    "embeds": [{"title": f"{label}: {self.shown_name(name) or 'an account'}",
                                "description": detail, "color": color,
                                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                               "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
+                               "footer": {"text": f"AltBloxer on {socket.gethostname()}"}}]}
         if ping:
             content, allowed = mention_text(d["mention"])
             if content:
@@ -4444,21 +4466,55 @@ class App(tk.Tk):
                           fg=GREEN if ok else PINK)
 
     def update_presence(self):
-        """Every 15 s: what the Discord profile shows (nothing when the status is off)."""
+        """Every 15 s: what the Discord profile shows (nothing when the status is off).
+        "Rejoining <game>" (or "Rejoining Multiple Games") / "Running N accounts" / time since Start."""
         if self.cfg["discord"]["presence"] and DISCORD_APP_ID:
             if not getattr(self, "discord_rpc", None):
                 self.discord_rpc = DiscordPresence()
             enabled = [a for a in self.snapshot_accounts() if a["enabled"]]
-            playing = sum(1 for a in enabled if self.presence.get(a["id"]) == "game")
-            if self.engine:
-                details = f"Keeping {len(enabled)} account{'s' if len(enabled) != 1 else ''} in game"
-                state = f"{playing} of {len(enabled)} in game now"
+            in_game = [a for a in enabled if self.presence.get(a["id"]) == "game"]
+            places = {str(a["place_id"]) for a in (in_game or enabled) if a.get("place_id")}
+            self.refresh_live_names(places)
+            if len(places) > 1:
+                details = "Rejoining Multiple Games"
+            elif places:
+                place = next(iter(places))
+                details = f"Rejoining {self.cfg['game_names'].get(place) or 'Roblox'}"
             else:
-                details, state = "Auto-rejoin is off", f"{playing} account{'s' if playing != 1 else ''} in game"
-            self.discord_rpc.set((details, state, self.session_started if self.engine else None))
+                details = "Rejoining Roblox"
+            n = len(in_game)
+            state = f"Running {n} account{'s' if n != 1 else ''}"
+            # the timer counts from the longest-running window (the top of the Runtime column)
+            starts = [t for t in (self.window_started(a["id"]) for a in enabled) if t]
+            start = min(starts) if starts else (self.session_started if self.engine else None)
+            self.discord_rpc.set((details[:128], state, start))
         elif getattr(self, "discord_rpc", None):
             self.discord_rpc.set(None)
         self.after(15000, self.update_presence)
+
+    def refresh_live_names(self, places):
+        """Games rename themselves often ("[UPD] ..."): re-read the names of the games being
+        played every 5 minutes so the Discord status shows what the game is called right now."""
+        if not hasattr(self, "names_fresh"):
+            self.names_fresh = {}
+        now = time.time()
+        todo = [p for p in places if now - self.names_fresh.get(p, 0) > 300]
+        if not todo:
+            return
+        for p in todo:
+            self.names_fresh[p] = now
+
+        def worker():
+            for place in todo:
+                try:
+                    name = fetch_game_name(place)
+                except Exception:
+                    self.names_fresh[place] = 0  # try again on the next tick
+                    continue
+                if name != self.cfg["game_names"].get(place):
+                    self.post("game_name", place, name)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def open_discord(self):
         """The Discord window (button with the Discord logo, bottom right)."""
@@ -4491,7 +4547,7 @@ class App(tk.Tk):
                  fg=FG_DIM, font=(FONT, 9)).pack(anchor="w")
 
         def section(title):
-            tk.Label(body, text=f"✦ {title}", bg=BG, fg=FG, font=(FONT, 9)).pack(
+            tk.Label(body, text=title, bg=BG, fg=FG, font=(FONT, 9)).pack(
                 anchor="w", pady=(px(16), px(4)))
             outer, inner = make_card(body)
             outer.pack(fill="x")
@@ -4526,15 +4582,16 @@ class App(tk.Tk):
                 d["presence"] = not d["presence"]
             self.persist()
 
-        check(box, "Show NeverIdle On My Discord Profile",
-              "Shows “Playing NeverIdle” and how many accounts are in game. Needs the Discord app "
+        check(box, "Show AltBloxer On My Discord Profile",
+              "Shows the game you're playing, how many accounts are running and for how long, "
+              "with a Get AltBloxer button. Needs the Discord app "
               "open on this PC." + ("" if DISCORD_APP_ID else "  (Not available in this version yet.)"),
               lambda: d["presence"], flip_presence, enabled=bool(DISCORD_APP_ID))
 
         # ---- webhook alerts
         box = section("ALERTS IN A CHANNEL")
         tk.Label(box, text="Webhook URL", bg=CARD, fg=FG, font=(FONT, 10)).pack(anchor="w")
-        hint(box, "In Discord: the channel's ⚙ Edit Channel → Integrations → Webhooks → New Webhook → "
+        hint(box, "In Discord: the channel's Edit Channel → Integrations → Webhooks → New Webhook → "
                   "Copy Webhook URL. Kept encrypted on this PC.")
         row = tk.Frame(box, bg=CARD)
         row.pack(fill="x", pady=(px(6), 0))
@@ -4569,11 +4626,11 @@ class App(tk.Tk):
             if not getattr(self, "discord_alerts", None):
                 self.discord_alerts = DiscordAlerts(self)
             content, allowed = mention_text(d["mention"])
-            payload = {"username": "NeverIdle", **webhook_avatar(),
+            payload = {"username": "AltBloxer", **webhook_avatar(),
                        "allowed_mentions": allowed or {"parse": []},
-                       "embeds": [{"title": "NeverIdle is connected ✓", "color": 0xE6E6E6,
+                       "embeds": [{"title": "AltBloxer is connected ✓", "color": 0xE6E6E6,
                                    "description": "Alerts you turned on will show up in this channel.",
-                                   "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
+                                   "footer": {"text": f"AltBloxer on {socket.gethostname()}"}}]}
             if content:
                 payload["content"] = content
             status.configure(text="Sending…", fg=FG_DIM)
@@ -4600,7 +4657,7 @@ class App(tk.Tk):
         tk.Frame(box, bg=ROW_ALT, height=1).pack(fill="x", pady=(px(10), px(8)))
         tk.Label(box, text="Ping Me", bg=CARD, fg=FG, font=(FONT, 10)).pack(anchor="w")
         hint(box, "Your Discord user ID (right-click your name → Copy User ID), or a role as &ID. "
-                  "Problems (🔔 below) mention it. Leave empty for no ping.")
+                  "Problems marked (ping) mention it. Leave empty for no ping.")
         mention = ttk.Entry(box, width=30)
         mention.insert(0, d["mention"])
         mention.pack(anchor="w", pady=(px(6), 0))
@@ -4629,7 +4686,7 @@ class App(tk.Tk):
                 with self.lock:
                     d["events"][k] = not d["events"][k]
                 self.persist()
-            check(box, label + ("  🔔" if ping else ""), why, lambda k=kind: d["events"][k], flip)
+            check(box, label + ("  (ping)" if ping else ""), why, lambda k=kind: d["events"][k], flip)
 
         foot = ttk.Frame(body)
         foot.pack(fill="x", pady=(px(14), 0))
@@ -4752,11 +4809,11 @@ class App(tk.Tk):
         sp = pages["stats"]
         head = tk.Frame(sp, bg=BG)
         head.pack(fill="x")
-        tk.Label(head, text="✦ STATISTICS", bg=BG, fg=FG, font=(FONT, 11)).pack(side="left")
+        tk.Label(head, text="STATISTICS", bg=BG, fg=FG, font=(FONT, 11)).pack(side="left")
         tk.Label(head, text="today, since midnight  ·  longest session and last disconnect: all time",
                  bg=BG, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
         stat_cards = card_grid(sp, [(k, label, colors[c]) for k, label, c in self.STATS_LABELS], 4)
-        tk.Label(sp, text="✦ PER ACCOUNT", bg=BG, fg=FG, font=(FONT, 9)).pack(
+        tk.Label(sp, text="PER ACCOUNT", bg=BG, fg=FG, font=(FONT, 9)).pack(
             anchor="w", pady=(px(10), px(4)))
         stat_tree = table(sp, [("name", "Username", 150, "w"), ("session", "Session", 80, "center"),
                                ("play", "Today", 80, "center"), ("ok", "Rejoins", 70, "center"),
@@ -4768,7 +4825,7 @@ class App(tk.Tk):
         mp = pages["monitor"]
         head = tk.Frame(mp, bg=BG)
         head.pack(fill="x")
-        tk.Label(head, text="✦ MONITOR", bg=BG, fg=FG, font=(FONT, 11)).pack(side="left")
+        tk.Label(head, text="MONITOR", bg=BG, fg=FG, font=(FONT, 11)).pack(side="left")
         running = tk.Label(head, text="", bg=BG, fg=GREEN, font=(FONT, 9))
         running.pack(side="left", padx=(px(10), 0))
         tk.Label(head, text="every Roblox window on this PC  ·  lines: the last 3 minutes",
@@ -4777,7 +4834,7 @@ class App(tk.Tk):
                                    ("mem", "Memory, All Clients", CYAN), ("commit", "Commit, All Clients", YELLOW),
                                    ("gpu", "GPU, All Clients", GREEN), ("io", "Read + Write", PINK)],
                               3, spark=("cpu", "mem", "gpu", "io"))
-        tk.Label(mp, text="✦ PER CLIENT", bg=BG, fg=FG, font=(FONT, 9)).pack(
+        tk.Label(mp, text="PER CLIENT", bg=BG, fg=FG, font=(FONT, 9)).pack(
             anchor="w", pady=(px(10), px(4)))
         mon_cols = [("account", "Account", 150, "w"), ("state", "State", 90, "center"),
                     ("pid", "PID", 65, "center"), ("cpu", "CPU", 60, "e"), ("mem", "Memory", 80, "e"),
@@ -4840,7 +4897,7 @@ class App(tk.Tk):
             running.configure(text=f"● {n} running" if n else "○ none running",
                               fg=GREEN if n else FG_DIM)
             gb = t["pc_total"] / 1024 ** 3
-            vals = {"clients": (str(n), f"{len(owner)} of them NeverIdle's accounts" if n else "no Roblox open"),
+            vals = {"clients": (str(n), f"{len(owner)} of them AltBloxer's accounts" if n else "no Roblox open"),
                     "cpu": (fmt_cpu(t["cpu"]), f"whole PC: {t['pc_cpu']:.0f}%"),
                     "mem": (fmt_bytes(t["mem"]), f"PC: {t['pc_mem']:.0f}% of {gb:.0f} GB in use"),
                     "commit": (fmt_bytes(t["commit"]), "set aside, incl. paged out"),
@@ -4859,7 +4916,7 @@ class App(tk.Tk):
             if not rows:
                 mon_tree.insert("", "end", tags=["idle"], values=("No Roblox windows open",) + ("",) * 10)
             for i, r in enumerate(rows):
-                name = owner.get(r["pid"], "Not NeverIdle's")
+                name = owner.get(r["pid"], "Not AltBloxer's")
                 state = "In game" if r["game"] else "Starting…"
                 tags = ["good" if r["game"] else "warn"] + (["alt"] if i % 2 else [])
                 if r["pid"] not in owner:
@@ -5080,13 +5137,13 @@ class App(tk.Tk):
             ttk.Label(body, text=hint, foreground=FG_DIM, font=(FONT, 8)).grid(
                 row=r * 2 + 1, column=0, columnspan=2, sticky="w")
 
-        row(0, "⏱  Check Every (seconds)", "How often auto-rejoin checks each window.",
+        row(0, "Check Every (seconds)", "How often auto-rejoin checks each window.",
             self.interval, 5, 300, self.save_interval)
-        row(1, "🚀  Launch Gap (seconds)", f"Time from one account's launch to the next "
+        row(1, "Launch Gap (seconds)", f"Time from one account's launch to the next "
                                           f"({MIN_LAUNCH_GAP} minimum).",
             self.delay, MIN_LAUNCH_GAP, 120, self.save_delay)
 
-        ttk.Label(body, text="🧩  Roblox Version").grid(row=4, column=0, sticky="w", pady=(px(8), 0))
+        ttk.Label(body, text="Roblox Version").grid(row=4, column=0, sticky="w", pady=(px(8), 0))
         ver = tk.StringVar(value=self.cfg["settings"].get("roblox_version", "newest"))
         pick = ttk.Frame(body)
         pick.grid(row=4, column=1, sticky="e", padx=(px(16), 0), pady=(px(8), 0))
@@ -5101,7 +5158,7 @@ class App(tk.Tk):
             self.save_delay()
             win.destroy()
 
-        ttk.Label(body, text="📱  Remote").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Label(body, text="Remote").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
         links = ttk.Frame(body)
         links.grid(row=8, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
         ttk.Button(links, text="Devices", command=self.remote_devices).pack(side="left", padx=(0, px(6)))
@@ -5121,13 +5178,13 @@ class App(tk.Tk):
                 lbl.configure(image=self.box_on if is_on() else self.box_off)
             lbl.bind("<Button-1>", clicked)
 
-        check_row(12, "  🖥 Start With Windows", "Opens NeverIdle (minimized) when you log in to Windows.",
+        check_row(12, "  Start With Windows", "Opens AltBloxer (minimized) when you log in to Windows.",
                   startup_enabled, lambda: self.set_startup(not startup_enabled()))
-        check_row(14, "  ▶ Start Rejoining When NeverIdle Opens",
+        check_row(14, "  Start Rejoining When AltBloxer Opens",
                   "Presses start for you, so it keeps going on its own after a restart.",
                   lambda: self.cfg["settings"].get("auto_start", False), self.flip_auto_start)
 
-        ttk.Label(body, text="🧭  Setup Wizard").grid(row=16, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Label(body, text="Setup Wizard").grid(row=16, column=0, sticky="w", pady=(px(14), 0))
         ttk.Button(body, text="Run Again", command=lambda: (close(), self.open_wizard())).grid(
             row=16, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
         ttk.Label(body, text="Walks you through adding accounts and these options.",
@@ -5163,7 +5220,7 @@ class App(tk.Tk):
             prev = previous_version()
             self.write_log(f"New launches will use the previous Roblox version ({version_label(prev)})."
                            if prev else "No previous Roblox version is saved yet, so launches stay on "
-                           "the newest until Roblox updates (NeverIdle saves the old one then).")
+                           "the newest until Roblox updates (AltBloxer saves the old one then).")
         else:
             self.write_log("New launches will use the newest Roblox version.")
 
@@ -5392,7 +5449,7 @@ class App(tk.Tk):
     def set_startup(self, on):
         try:
             set_startup(on)
-            self.write_log("NeverIdle will start with Windows." if on else "NeverIdle won't start with Windows.")
+            self.write_log("AltBloxer will start with Windows." if on else "AltBloxer won't start with Windows.")
         except OSError as e:
             messagebox.showerror(APP_TITLE, f"Couldn't change the startup setting:\n{e}", parent=self)
 
@@ -5400,7 +5457,7 @@ class App(tk.Tk):
         with self.lock:
             on = self.cfg["settings"]["auto_start"] = not self.cfg["settings"].get("auto_start", False)
         self.persist()
-        self.write_log("Auto-rejoin will start by itself when NeverIdle opens." if on
+        self.write_log("Auto-rejoin will start by itself when AltBloxer opens." if on
                        else "Auto-rejoin won't start by itself anymore.")
 
     def set_phone_view(self, on):
@@ -5416,7 +5473,7 @@ class App(tk.Tk):
 
     def auto_start(self):
         if not self.engine:
-            self.write_log("Starting auto-rejoin (Start Rejoining When NeverIdle Opens is on).")
+            self.write_log("Starting auto-rejoin (Start Rejoining When AltBloxer Opens is on).")
             self.start()
 
     def check_for_update(self):
@@ -5437,9 +5494,9 @@ class App(tk.Tk):
 
     def show_update(self, tag, url):
         import webbrowser
-        self.write_log(f"NeverIdle {tag} is out (you have {APP_VERSION}). Click Update in the bottom "
+        self.write_log(f"AltBloxer {tag} is out (you have {APP_VERSION}). Click Update in the bottom "
                        "right to download it.", level="info")
-        ttk.Button(self.foot, text=f"↑  Update to v{tag}", style="Accent.TButton", cursor="hand2",
+        ttk.Button(self.foot, text=f"Update to v{tag}", style="Accent.TButton", cursor="hand2",
                    command=lambda: webbrowser.open(url)).pack(side="right", padx=(0, px(8)))
 
     # --------------------------------------------------------- remote control
@@ -5721,7 +5778,7 @@ class App(tk.Tk):
                         d["role"] = role
                         name = d["name"]
             self.persist()
-            self.write_log(f"Remote: “{name}” can now " + ("control NeverIdle." if role == "control"
+            self.write_log(f"Remote: “{name}” can now " + ("control AltBloxer." if role == "control"
                                                             else "only watch."))
             refresh()
 
@@ -5745,7 +5802,7 @@ class App(tk.Tk):
             on = bool(self.web)
             top = ttk.Frame(body)
             top.grid(row=0, column=0, columnspan=4, sticky="we")
-            ttk.Label(top, text="📱  Remote is " + ("on" if on else "off"),
+            ttk.Label(top, text="Remote is " + ("on" if on else "off"),
                       font=(FONT, 11)).pack(side="left")
             ttk.Button(top, text="Pair Device", style="Accent.TButton",
                        command=self.pair_device).pack(side="right")
