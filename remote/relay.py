@@ -290,6 +290,9 @@ PAGE = r"""<!DOCTYPE html>
   header { display:flex; align-items:center; gap:10px; padding:4px 2px 8px; flex:none; }
   header img { width:30px; height:30px; border-radius:6px; }
   header h1 { font-size:17px; margin:0; flex:1; }
+  header h1 span { color:var(--dim); }
+  /* the dashboard sits in one centred column, like the pairing screen */
+  header, #msg, .tabs, .view, #bar { width:100%; max-width:1040px; margin-left:auto; margin-right:auto; }
   .pill { max-width:44%; overflow:hidden; text-overflow:ellipsis; font-size:12px; padding:4px 11px; background:var(--bg);
           border:1px solid var(--border); color:var(--dim); white-space:nowrap; }
   .pill.live { color:var(--good); }
@@ -371,9 +374,13 @@ PAGE = r"""<!DOCTYPE html>
     .stat .v { font-size:23px; }
     .stat .k { font-size:14px; }
     .stat .s { font-size:12px; }
-    #accCard { flex:2 1 0; max-height:none; }
-    .thead, .acc .top { display:grid; grid-template-columns:40px 160px minmax(120px,330px) 90px 70px 70px;
-                         gap:0; font-size:14px; height:32px; }
+    body { padding-left:24px; padding-right:24px; padding-top:calc(14px + env(safe-area-inset-top)); }
+    header { padding-bottom:14px; }
+    /* accounts take the height they need (scrolling past ~60%), activity gets the rest */
+    #accCard { flex:0 1 auto; max-height:62%; }
+    /* columns share the full width instead of leaving a gap on the right */
+    .thead, .acc .top { display:grid; grid-template-columns:40px minmax(120px,1.3fr) minmax(160px,2.4fr) 100px 80px 70px;
+                         gap:0; font-size:14px; height:34px; }
     .thead,.acc { padding:0; border:0; }
     .thead .ck,.acc .ck,.thead .rt,.acc .rt,.thead .on,.acc .on { width:auto; text-align:center; }
     .gamecol,.pidcol { display:block; }
@@ -496,7 +503,7 @@ PAGE = r"""<!DOCTYPE html>
          leave your PC. Remove a device any time in Settings → Devices.</p></details>
   </div>
 </div>
-<header><img src="__ICON_URL__" alt=""><h1>NeverIdle Remote</h1><span id="state" class="pill">…</span></header>
+<header><img src="__ICON_URL__" alt=""><h1>NeverIdle <span>Remote</span></h1><span id="state" class="pill">…</span></header>
 <div id="msg"></div>
 <div class="tabs"><button class="on" data-v="home">Home</button><button data-v="stats">Statistics</button><button data-v="monitor">Monitor</button></div>
 
