@@ -22,9 +22,16 @@ wakes it on the next visit (takes up to a minute). While a PC has Remote on, it 
 
 ```
 pip install -r requirements.txt
-python relay.py        # http://localhost:8080  (PORT / HOST env vars)
+python relay.py        # internal listener on 127.0.0.1:8080  (PORT / HOST env vars)
 ```
-WebCrypto needs a secure page: `localhost` counts, a LAN address doesn't.
+Expose only an HTTPS reverse proxy with WebSocket support. Configure it to overwrite
+X-Forwarded-Proto with the actual client scheme and block direct access to the backend.
+Only then set TRUST_TLS_PROXY=1 on the relay. Render web services default to this setting and HOST=0.0.0.0
+when Render supplies RENDER=true and RENDER_EXTERNAL_HOSTNAME. Only /healthz accepts plain HTTP without a trusted proxy.
+
+The browser migrates old pairings to non-extractable AES keys in IndexedDB.
+Allow site storage. Clearing it requires pairing again. Revoke lost devices on the PC.
+Scripts served by this origin can still use the keys, so deploy only trusted code.
 
 ## How pairing works
 

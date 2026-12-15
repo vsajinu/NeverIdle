@@ -10,9 +10,10 @@ sha256(token)[:32], so nothing has to be stored here.
 Pairing: the PC opens an 8-character code for 120 s; the first phone that enters it is
 connected to that PC. The PC verifies a client proof before saving the device.
 
-Run:  pip install aiohttp  then  python relay.py   (PORT env var, default 8080)
+Run:  pip install -r requirements.txt  then  python relay.py   (PORT env var, default 8080)
 It must be served over https (phones need it): Render does that for you, see README.md.
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -24,6 +25,8 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+# Existing Git-linked Render services may predate the Blueprint settings.
+ON_RENDER = os.environ.get("RENDER") == "true" and bool(os.environ.get("RENDER_EXTERNAL_HOSTNAME"))
 HERE = Path(__file__).resolve().parent
 ICON = HERE / "icon.png"
 ROOM_RE = re.compile(r"[0-9a-f]{32}")
@@ -223,12 +226,13 @@ async def ws_handler(request):
 
 
 HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "Content-Security-Policy": "default-src 'none'; script-src 'sha256-__HASH__'; style-src 'unsafe-inline'; "
                                "img-src 'self'; connect-src 'self'; manifest-src 'self'; "
                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
-    "Cache-Control": "no-cache",
+    "Strict-Transport-Security": "max-age=31536000",
+    "Cache-Control": "no-store",
 }
 
 
@@ -247,8 +251,17 @@ async def health(_request):
     return web.Response(text="ok")
 
 
+@web.middleware
+async def require_tls(request, handler):
+    forwarded = (os.environ.get("TRUST_TLS_PROXY", "1" if ON_RENDER else "0") == "1" and
+                 request.headers.getall("X-Forwarded-Proto", []) == ["https"])
+    if request.path != "/healthz" and not (request.secure or forwarded):
+        raise web.HTTPForbidden(text="HTTPS required")
+    return await handler(request)
+
+
 def make_app():
-    app = web.Application()
+    app = web.Application(middlewares=[require_tls])
     app.add_routes([web.get("/", page), web.get("/ws", ws_handler),
                     web.get("/icon.png", icon), web.get("/healthz", health)])
     return app
@@ -527,6 +540,11 @@ PAGE = r"""<!DOCTYPE html>
 <div id="toast">Copied</div>
 
 <script>
+(async () => {
+if (location.protocol !== 'https:' || !window.isSecureContext || !crypto.subtle) {
+  document.body.textContent = 'Open Remote over HTTPS.';
+  return;
+}
 setInterval(() => { if (ws && ws.readyState === 1) ws.send('ping'); }, 25000);
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -549,9 +567,39 @@ async function hkdf(secret, salt, info, n) {
 }
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const cleanCode = s => s.toUpperCase().split('').filter(c => ALPHA.includes(c)).join('').slice(0, 8);
-const wsBase = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?';
-let paired = null;
-try { paired = JSON.parse(localStorage.niPair || 'null'); } catch (e) {}
+const wsBase = 'wss://' + location.host + '/ws?';
+const db = await new Promise((resolve, reject) => {
+  const req = indexedDB.open('NeverIdle', 1);
+  req.onupgradeneeded = () => req.result.createObjectStore('devices');
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = req.onblocked = () => reject(new Error('Storage unavailable'));
+});
+function deviceStore(operation) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('devices', 'readwrite');
+    const req = operation(tx.objectStore('devices'));
+    tx.oncomplete = () => resolve(req.result);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+async function saveDevice({room, dev, pc}, raw) {
+  const key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  const record = {room, dev, pc, key};
+  await deviceStore(store => store.put(record, 'current'));
+  return record;
+}
+let paired = await deviceStore(store => store.get('current'));
+let legacy = localStorage.getItem('niPair');
+if (legacy !== null) {
+  if (!paired) {
+    try {
+      const old = JSON.parse(legacy);
+      paired = await saveDevice(old, b64d(old.key));
+    } catch { /* Invalid legacy data requires pairing again. */ }
+  }
+  localStorage.removeItem('niPair');
+  legacy = null;
+}
 const hp = new URLSearchParams(location.hash.slice(1));
 const qrCode = cleanCode(hp.get('pair') || '');
 if (location.hash) history.replaceState(null, '', location.pathname);
@@ -669,8 +717,12 @@ async function startPair() {
           fail('Something went wrong. Make a new code and try again.'); return;
         }
         over = true; sock.close();
-        paired = {room: m.room, dev: m.dev, key: b64e(pc.key), pc: String(m.pc || 'PC')};
-        localStorage.niPair = JSON.stringify(paired);
+        try {
+          paired = await saveDevice({room: m.room, dev: m.dev, pc: String(m.pc || 'PC')}, pc.key);
+        } catch {
+          pstat('Cannot save pairing. Allow site storage and pair again.', true);
+          updateGo(); return;
+        } finally { pc.key.fill(0); pc = null; }
         aesKey = null; logs = []; since = 0; boot = ''; cleared = ''; renderLog(true);
         document.body.classList.remove('pairing');
         connect();
@@ -694,7 +746,9 @@ async function open_(text) {
   return JSON.parse(td.decode(pt));
 }
 function unpair(msg) {
-  localStorage.removeItem('niPair'); paired = null; pcOnline = false;
+  paired = null; aesKey = null; pcOnline = false;
+  deviceStore(store => store.delete('current')).catch(() =>
+    pstat('Could not clear pairing. Clear site data and revoke this device on the PC.', true));
   if (ws) { const w = ws; ws = null; w.onclose = null; w.close(); }
   showPair(msg, !!msg);
 }
@@ -702,7 +756,8 @@ async function connect() {
   if (!paired) { showPair(); return; }
   if (!window.isSecureContext || !crypto.subtle) { showMsg('This page has to be opened over https.'); return; }
   try {
-    aesKey = aesKey || await crypto.subtle.importKey('raw', b64d(paired.key), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    aesKey = paired.key;
+    if (!(aesKey instanceof CryptoKey) || aesKey.extractable) throw new Error('Invalid key');
   } catch (e) { unpair('This pairing is broken. Pair again.'); return; }
   if (ws && ws.readyState <= 1) return;
   const sock = ws = new WebSocket(wsBase + 'room=' + encodeURIComponent(paired.room));
@@ -950,10 +1005,16 @@ if (hp.has('stats')) document.querySelector('[data-v=stats]').click();
 if (qrCode || !paired) showPair(); else connect();
 setInterval(tick, 2000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && paired) { connect(); tick(); } });
+})().catch(() => { document.body.textContent = 'Remote could not start. Allow site storage and reload.'; });
 </script>
 </body></html>
 """.replace("__ICON_URL__", "/icon.png?v=" + hashlib.sha256(ICON.read_bytes()).hexdigest()[:12])
 
 
+script = PAGE.split("<script>", 1)[1].split("</script>", 1)[0]
+digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+HEADERS["Content-Security-Policy"] = HEADERS["Content-Security-Policy"].replace("__HASH__", digest)
+
+
 if __name__ == "__main__":
-    web.run_app(make_app(), host=os.environ.get("HOST", "0.0.0.0"), port=int(os.environ.get("PORT", "8080")))
+    web.run_app(make_app(), host=os.environ.get("HOST", "0.0.0.0" if ON_RENDER else "127.0.0.1"), port=int(os.environ.get("PORT", "8080")))
