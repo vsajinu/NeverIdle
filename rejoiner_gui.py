@@ -1,5 +1,5 @@
 """
-AltBloxer - Roblox multi-account auto rejoiner (Windows desktop app)
+NeverIdle - Roblox multi-account auto rejoiner (Windows desktop app)
 
 - Add accounts by cookie, give each one its own game:
     * public game (place ID or game link), or
@@ -51,16 +51,14 @@ except ImportError:
     messagebox.showerror("Missing packages", "Run this first:\n\npip install requests psutil")
     sys.exit(1)
 
-APP_TITLE = "AltBloxer"
-OLD_TITLE = "NeverIdle"  # the name before; its Start With Windows entry is still honoured
+APP_TITLE = "NeverIdle"
 APP_VERSION = "1.1.1"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
-FROZEN = getattr(sys, "frozen", False)  # running as the installed AltBloxer.exe
+FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 RES = Path(getattr(sys, "_MEIPASS", HERE))  # bundled files (logo) inside the exe build
 _LOCAL = Path(os.environ.get("LOCALAPPDATA", str(HERE)))
-DATA_DIR = _LOCAL / "NeverIdle"               # accounts, stats, logs, browser profiles (kept from
-#                                              before the AltBloxer rename, so nothing has to move)
+DATA_DIR = _LOCAL / "NeverIdle"               # accounts, stats, logs, browser profiles
 OLD_DATA_DIR = _LOCAL / "RobloxAutoRejoiner"  # where versions before 1.0 kept them
 CONFIG_PATH = DATA_DIR / "config.json"
 LOG_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "logs"
@@ -322,7 +320,7 @@ APP_LOGO = RES / "logo-icon.png"   # same logo as an image (setup wizard)
 
 
 def launch_command(minimized=False):
-    """The command that starts this app: AltBloxer.exe, or pythonw + this script."""
+    """The command that starts this app: NeverIdle.exe, or pythonw + this script."""
     if FROZEN:
         cmd = f'"{sys.executable}"'
     else:
@@ -335,17 +333,12 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def startup_enabled():
-    """True if AltBloxer starts when you log in to Windows."""
+    """True if NeverIdle starts when you log in to Windows."""
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            for name in (APP_TITLE, OLD_TITLE):
-                try:
-                    winreg.QueryValueEx(k, name)
-                    return True
-                except OSError:
-                    pass
-        return False
+            winreg.QueryValueEx(k, APP_TITLE)
+        return True
     except OSError:
         return False
 
@@ -353,18 +346,18 @@ def startup_enabled():
 def set_startup(on):
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-        for name in ((OLD_TITLE,) if on else (APP_TITLE, OLD_TITLE)):
-            try:
-                winreg.DeleteValue(k, name)
-            except FileNotFoundError:
-                pass
         if on:
             winreg.SetValueEx(k, APP_TITLE, 0, winreg.REG_SZ, launch_command(minimized=True))
+        else:
+            try:
+                winreg.DeleteValue(k, APP_TITLE)
+            except FileNotFoundError:
+                pass
 
 
 def migrate_data():
     """Versions before 1.0 kept their data in %LOCALAPPDATA%/RobloxAutoRejoiner and
-    config.json next to the script. Move both to %LOCALAPPDATA%/AltBloxer, once."""
+    config.json next to the script. Move both to %LOCALAPPDATA%/NeverIdle, once."""
     import shutil
     if OLD_DATA_DIR.exists() and not DATA_DIR.exists():
         try:
@@ -379,7 +372,7 @@ def migrate_data():
 
 
 def already_running():
-    """True if AltBloxer is already open; that window is brought to the front instead."""
+    """True if NeverIdle is already open; that window is brought to the front instead."""
     global _app_mutex
     k = ctypes.windll.kernel32
     k.CreateMutexW.restype = ctypes.c_void_p
@@ -1200,26 +1193,26 @@ def fmt_cpu(p):
 
 # ===================================================================== discord
 # Two optional extras, both off until turned on in the Discord window:
-#  * Status: "Playing AltBloxer" on the user's Discord profile, through the Discord app on
+#  * Status: "Playing NeverIdle" on the user's Discord profile, through the Discord app on
 #    this PC (its local pipe; nothing goes over the internet from here).
 #  * Alerts: messages in a channel of the user's choosing, through a webhook they paste.
-DISCORD_APP_ID = "1582479589614166068"  # Discord Developer Portal -> the "AltBloxer" application -> Application ID
+DISCORD_APP_ID = "1582479589614166068"  # Discord Developer Portal -> the "NeverIdle" application -> Application ID
 DISCORD_LOGO_PNG = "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"
 WEBHOOK_RE = re.compile(r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+")
 # kind -> (label in the window, hint, colour, on by default, mention the user)
 ALERT_KINDS = {
     "disconnect": ("Disconnected", "Kicked, the server shut down, an error code or the connection dropped.",
                    0xF87171, True, True),
-    "crash": ("Crashed Or Closed", "A Roblox window closed without AltBloxer closing it.", 0xF87171, True, True),
+    "crash": ("Crashed Or Closed", "A Roblox window closed without NeverIdle closing it.", 0xF87171, True, True),
     "frozen": ("Froze", "A window stopped responding (\"Not Responding\").", 0xFBBF24, True, True),
-    "failed": ("Rejoin Failed", "A rejoin didn't get back in; AltBloxer tries again later.", 0xF87171, True, True),
+    "failed": ("Rejoin Failed", "A rejoin didn't get back in; NeverIdle tries again later.", 0xF87171, True, True),
     "rejoined": ("Back In Game", "Rejoined after a disconnect, with how long it took.", 0x34D399, False, False),
     "joined": ("Joined A Game", "Any window getting into a game, rejoins included.", 0x60A5FA, False, False),
 }
 
 
 def webhook_avatar():
-    """{"avatar_url": the AltBloxer logo, as served by the Remote site} - or nothing."""
+    """{"avatar_url": the NeverIdle logo, as served by the Remote site} - or nothing."""
     return {"avatar_url": REMOTE_RELAY.rstrip("/") + ICON_PATH} if REMOTE_RELAY.startswith("https://") else {}
 
 
@@ -1273,7 +1266,7 @@ class DiscordAlerts:
             for _ in range(3):
                 try:
                     r = requests.post(webhook, json=payload, timeout=10,
-                                      headers={"User-Agent": f"AltBloxer/{APP_VERSION}"})
+                                      headers={"User-Agent": f"NeverIdle/{APP_VERSION}"})
                     if r.status_code == 429:  # rate limited: wait as long as Discord says
                         time.sleep(min(float(r.json().get("retry_after", 2)), 30))
                         continue
@@ -1289,7 +1282,7 @@ class DiscordAlerts:
 
 
 class DiscordPresence:
-    """"Playing AltBloxer" on the user's Discord profile, through the Discord app's local
+    """"Playing NeverIdle" on the user's Discord profile, through the Discord app's local
     pipe ("discord-ipc-N"). set(details, state, start) from the Tk thread; the
     thread (re)connects when Discord is open and clears the status when turned off."""
 
@@ -1358,11 +1351,11 @@ class DiscordPresence:
                 continue  # Discord isn't open: try again in 30 s
             details, state, start = want
             activity = {"details": details, "state": state,
-                        "assets": {"large_image": REMOTE_RELAY + ICON_PATH, "large_text": f"AltBloxer {APP_VERSION}"}}
+                        "assets": {"large_image": REMOTE_RELAY + ICON_PATH, "large_text": f"NeverIdle {APP_VERSION}"}}
             if start:
                 activity["timestamps"] = {"start": int(start)}
             # Discord shows buttons to everyone else, not to you on your own profile
-            activity["buttons"] = [{"label": "Get AltBloxer",
+            activity["buttons"] = [{"label": "Get NeverIdle",
                                     "url": f"https://github.com/{GITHUB_REPO}/releases/latest"}]
             try:
                 self._frame(1, {"cmd": "SET_ACTIVITY", "nonce": uuid.uuid4().hex,
@@ -1532,7 +1525,7 @@ def internet_ok():
 # Settings -> Roblox Version. Newest launches through Roblox's own launcher, which updates
 # first. Previous runs the version before the newest, straight from a saved copy.
 # Roblox deletes the old version when it updates and no longer publishes old version ids
-# (its deploy history says "version-hidden"), so AltBloxer keeps its own copy of each
+# (its deploy history says "version-hidden"), so NeverIdle keeps its own copy of each
 # version it finds installed, the newest two.
 ROBLOX_VERSIONS_DIR = _LOCAL / "Roblox" / "Versions"
 SAVED_VERSIONS_DIR = DATA_DIR / "RobloxVersions"
@@ -1644,7 +1637,7 @@ def launch_roblox(uri, settings):
             return folder, f"on the previous Roblox version ({version_label(prev)})"
         os.startfile(uri)
         return None, ("on the newest Roblox version: no previous version is saved yet "
-                      "(AltBloxer saves one when Roblox updates)")
+                      "(NeverIdle saves one when Roblox updates)")
     try:
         save_installed_versions()  # the launcher may update now and delete this version
     except Exception:
@@ -1888,7 +1881,7 @@ def remove_browser_profile(acc_id):
 
 
 # ========================================================================= remote
-# Remote: watch and control AltBloxer from a phone, anywhere. The app keeps one outgoing
+# Remote: watch and control NeverIdle from a phone, anywhere. The app keeps one outgoing
 # WebSocket to the relay (remote/relay.py, hosted at REMOTE_RELAY), which also serves the
 # Remote page. Nothing listens on this PC. The page and the app encrypt everything with
 # AES-256-GCM with a key per paired device, agreed at pairing, so the relay can't read or
@@ -3359,12 +3352,12 @@ class OnboardingWizard(tk.Toplevel):
     def page_options(self):
         self.label("A Few Options", 16, bold=True)
         self.label("You can change these any time in Settings.", 10, FG_DIM, pady=(px(4), px(4)))
-        self.check("Start With Windows", "Opens AltBloxer (minimized) when you log in to Windows.",
+        self.check("Start With Windows", "Opens NeverIdle (minimized) when you log in to Windows.",
                    startup_enabled, lambda: self.app.set_startup(not startup_enabled()))
-        self.check("Start Rejoining When AltBloxer Opens",
+        self.check("Start Rejoining When NeverIdle Opens",
                    "Presses start for you, so it keeps going on its own after a restart.",
                    lambda: self.app.cfg["settings"].get("auto_start", False), self.app.flip_auto_start)
-        self.check("Remote", "See and control AltBloxer from your phone, anywhere. Pair it in Settings.",
+        self.check("Remote", "See and control NeverIdle from your phone, anywhere. Pair it in Settings.",
                    lambda: bool(self.app.cfg["web"].get("enabled")),
                    lambda: self.app.set_phone_view(not self.app.cfg["web"].get("enabled")))
 
@@ -4159,7 +4152,7 @@ class App(tk.Tk):
         folder = Path.home() / "Downloads"
         if not folder.is_dir():
             folder = Path.home() / "Desktop"
-        path = folder / f"altbloxer-activity-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+        path = folder / f"neveridle-activity-{time.strftime('%Y%m%d-%H%M%S')}.txt"
         try:
             path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         except OSError as e:
@@ -4445,11 +4438,11 @@ class App(tk.Tk):
         except Exception:
             return
         label, _hint, color, _default, ping = ALERT_KINDS[kind]
-        payload = {"username": "AltBloxer", **webhook_avatar(), "allowed_mentions": {"parse": []},
+        payload = {"username": "NeverIdle", **webhook_avatar(), "allowed_mentions": {"parse": []},
                    "embeds": [{"title": f"{label}: {self.shown_name(name) or 'an account'}",
                                "description": detail, "color": color,
                                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                               "footer": {"text": f"AltBloxer on {socket.gethostname()}"}}]}
+                               "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
         if ping:
             content, allowed = mention_text(d["mention"])
             if content:
@@ -4582,9 +4575,9 @@ class App(tk.Tk):
                 d["presence"] = not d["presence"]
             self.persist()
 
-        check(box, "Show AltBloxer On My Discord Profile",
+        check(box, "Show NeverIdle On My Discord Profile",
               "Shows the game you're playing, how many accounts are running and for how long, "
-              "with a Get AltBloxer button. Needs the Discord app "
+              "with a Get NeverIdle button. Needs the Discord app "
               "open on this PC." + ("" if DISCORD_APP_ID else "  (Not available in this version yet.)"),
               lambda: d["presence"], flip_presence, enabled=bool(DISCORD_APP_ID))
 
@@ -4626,11 +4619,11 @@ class App(tk.Tk):
             if not getattr(self, "discord_alerts", None):
                 self.discord_alerts = DiscordAlerts(self)
             content, allowed = mention_text(d["mention"])
-            payload = {"username": "AltBloxer", **webhook_avatar(),
+            payload = {"username": "NeverIdle", **webhook_avatar(),
                        "allowed_mentions": allowed or {"parse": []},
-                       "embeds": [{"title": "AltBloxer is connected ✓", "color": 0xE6E6E6,
+                       "embeds": [{"title": "NeverIdle is connected ✓", "color": 0xE6E6E6,
                                    "description": "Alerts you turned on will show up in this channel.",
-                                   "footer": {"text": f"AltBloxer on {socket.gethostname()}"}}]}
+                                   "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
             if content:
                 payload["content"] = content
             status.configure(text="Sending…", fg=FG_DIM)
@@ -4897,7 +4890,7 @@ class App(tk.Tk):
             running.configure(text=f"● {n} running" if n else "○ none running",
                               fg=GREEN if n else FG_DIM)
             gb = t["pc_total"] / 1024 ** 3
-            vals = {"clients": (str(n), f"{len(owner)} of them AltBloxer's accounts" if n else "no Roblox open"),
+            vals = {"clients": (str(n), f"{len(owner)} of them NeverIdle's accounts" if n else "no Roblox open"),
                     "cpu": (fmt_cpu(t["cpu"]), f"whole PC: {t['pc_cpu']:.0f}%"),
                     "mem": (fmt_bytes(t["mem"]), f"PC: {t['pc_mem']:.0f}% of {gb:.0f} GB in use"),
                     "commit": (fmt_bytes(t["commit"]), "set aside, incl. paged out"),
@@ -4916,7 +4909,7 @@ class App(tk.Tk):
             if not rows:
                 mon_tree.insert("", "end", tags=["idle"], values=("No Roblox windows open",) + ("",) * 10)
             for i, r in enumerate(rows):
-                name = owner.get(r["pid"], "Not AltBloxer's")
+                name = owner.get(r["pid"], "Not NeverIdle's")
                 state = "In game" if r["game"] else "Starting…"
                 tags = ["good" if r["game"] else "warn"] + (["alt"] if i % 2 else [])
                 if r["pid"] not in owner:
@@ -5178,9 +5171,9 @@ class App(tk.Tk):
                 lbl.configure(image=self.box_on if is_on() else self.box_off)
             lbl.bind("<Button-1>", clicked)
 
-        check_row(12, "  Start With Windows", "Opens AltBloxer (minimized) when you log in to Windows.",
+        check_row(12, "  Start With Windows", "Opens NeverIdle (minimized) when you log in to Windows.",
                   startup_enabled, lambda: self.set_startup(not startup_enabled()))
-        check_row(14, "  Start Rejoining When AltBloxer Opens",
+        check_row(14, "  Start Rejoining When NeverIdle Opens",
                   "Presses start for you, so it keeps going on its own after a restart.",
                   lambda: self.cfg["settings"].get("auto_start", False), self.flip_auto_start)
 
@@ -5220,7 +5213,7 @@ class App(tk.Tk):
             prev = previous_version()
             self.write_log(f"New launches will use the previous Roblox version ({version_label(prev)})."
                            if prev else "No previous Roblox version is saved yet, so launches stay on "
-                           "the newest until Roblox updates (AltBloxer saves the old one then).")
+                           "the newest until Roblox updates (NeverIdle saves the old one then).")
         else:
             self.write_log("New launches will use the newest Roblox version.")
 
@@ -5449,7 +5442,7 @@ class App(tk.Tk):
     def set_startup(self, on):
         try:
             set_startup(on)
-            self.write_log("AltBloxer will start with Windows." if on else "AltBloxer won't start with Windows.")
+            self.write_log("NeverIdle will start with Windows." if on else "NeverIdle won't start with Windows.")
         except OSError as e:
             messagebox.showerror(APP_TITLE, f"Couldn't change the startup setting:\n{e}", parent=self)
 
@@ -5457,7 +5450,7 @@ class App(tk.Tk):
         with self.lock:
             on = self.cfg["settings"]["auto_start"] = not self.cfg["settings"].get("auto_start", False)
         self.persist()
-        self.write_log("Auto-rejoin will start by itself when AltBloxer opens." if on
+        self.write_log("Auto-rejoin will start by itself when NeverIdle opens." if on
                        else "Auto-rejoin won't start by itself anymore.")
 
     def set_phone_view(self, on):
@@ -5473,7 +5466,7 @@ class App(tk.Tk):
 
     def auto_start(self):
         if not self.engine:
-            self.write_log("Starting auto-rejoin (Start Rejoining When AltBloxer Opens is on).")
+            self.write_log("Starting auto-rejoin (Start Rejoining When NeverIdle Opens is on).")
             self.start()
 
     def check_for_update(self):
@@ -5494,7 +5487,7 @@ class App(tk.Tk):
 
     def show_update(self, tag, url):
         import webbrowser
-        self.write_log(f"AltBloxer {tag} is out (you have {APP_VERSION}). Click Update in the bottom "
+        self.write_log(f"NeverIdle {tag} is out (you have {APP_VERSION}). Click Update in the bottom "
                        "right to download it.", level="info")
         ttk.Button(self.foot, text=f"Update to v{tag}", style="Accent.TButton", cursor="hand2",
                    command=lambda: webbrowser.open(url)).pack(side="right", padx=(0, px(8)))
@@ -5778,7 +5771,7 @@ class App(tk.Tk):
                         d["role"] = role
                         name = d["name"]
             self.persist()
-            self.write_log(f"Remote: “{name}” can now " + ("control AltBloxer." if role == "control"
+            self.write_log(f"Remote: “{name}” can now " + ("control NeverIdle." if role == "control"
                                                             else "only watch."))
             refresh()
 

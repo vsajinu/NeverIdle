@@ -1,7 +1,7 @@
-# AltBloxer Remote server
+# NeverIdle Remote server
 
 `relay.py` is the whole server: it serves the Remote page (pairing screen + dashboard)
-and passes end-to-end encrypted messages between AltBloxer on a PC and its paired phones.
+and passes end-to-end encrypted messages between NeverIdle on a PC and its paired phones.
 It can't read them and stores nothing.
 
 ## Deploy on Render (free)
