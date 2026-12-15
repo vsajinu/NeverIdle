@@ -3217,14 +3217,12 @@ class GameFrame(ttk.Frame):
         ttk.Label(self, text="Game").grid(row=0, column=0, sticky="w")
         pick = ttk.Frame(self)
         pick.grid(row=0, column=1, sticky="e", padx=(px(16), 0))
-        ttk.Radiobutton(pick, text="Public Game", variable=self.mode, value="public",
+        ttk.Radiobutton(pick, text="Public Server", variable=self.mode, value="public",
                         command=self._sync).pack(side="left")
         ttk.Radiobutton(pick, text="Private Server", variable=self.mode, value="private",
                         command=self._sync).pack(side="left", padx=(px(12), 0))
-        ttk.Label(self, text="Where this account joins every time it launches.", foreground=FG_DIM,
-                  font=(FONT, 8)).grid(row=1, column=0, columnspan=2, sticky="w")
 
-        # only one box shows: the game for Public Game, the server link for Private Server
+        # only one box shows: the game for Public Server, the server link for Private Server
         self.place_lbl = ttk.Label(self, text="Place ID or Game Link", foreground=FG_DIM)
         self.place_lbl.grid(row=2, column=0, columnspan=2, sticky="w", pady=(px(10), px(2)))
         self.place = ttk.Entry(self, width=64)
@@ -3238,8 +3236,6 @@ class GameFrame(ttk.Frame):
         self.priv.grid(row=5, column=0, columnspan=2, sticky="ew", ipady=px(2))
         if link_code:
             self.priv.insert(0, link_code)
-        self.hint = ttk.Label(self, foreground=FG_DIM, font=(FONT, 8))
-        self.hint.grid(row=6, column=0, columnspan=2, sticky="w", pady=(px(2), px(0)))
         self._sync()
 
     def _sync(self):
@@ -3248,8 +3244,6 @@ class GameFrame(ttk.Frame):
             w.grid_remove() if private else w.grid()
         for w in (self.priv_lbl, self.priv):
             w.grid() if private else w.grid_remove()
-        self.hint.configure(text=("Paste the whole private server link. The game fills in from it."
-                                  if private else "e.g. 2753915549 or https://www.roblox.com/games/2753915549/..."))
 
     def resolve(self, cookie=None):
         """Returns (place_id, link_code). Raises ValueError with a friendly message."""
@@ -3290,17 +3284,12 @@ class AccountDialog(tk.Toplevel):
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1)
 
-        def hint(r, text):
-            ttk.Label(body, text=text, foreground=FG_DIM, font=(FONT, 8)).grid(
-                row=r, column=0, columnspan=2, sticky="w")
-
         # the name is always the account's Roblox username (read from the cookie)
         self.old_name = acc.get("name", "")
         ttk.Label(body, text="Username").grid(row=0, column=0, sticky="w")
         self.name = ttk.Label(body, text=self.old_name or "(filled in from the cookie)",
                               foreground=FG if self.old_name else FG_DIM)
         self.name.grid(row=0, column=1, sticky="e", padx=(px(16), 0))
-        hint(1, "Always the Roblox username, read from the cookie.")
 
         ttk.Label(body, text="Cookie").grid(row=2, column=0, sticky="w", pady=(px(14), 0))
         tools = ttk.Frame(body)
@@ -3309,26 +3298,21 @@ class AccountDialog(tk.Toplevel):
         ttk.Checkbutton(tools, text="Show", variable=self.show,
                         command=lambda: self.cookie.configure(show="" if self.show.get() else "•")).pack(side="left")
         ttk.Button(tools, text="Check Cookie", command=self.check).pack(side="left", padx=(px(8), 0))
-        hint(3, "The account's .ROBLOSECURITY cookie.")
         self.cookie = ttk.Entry(body, width=60, show="•")
         self.cookie.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(px(6), 0), ipady=px(2))
         self.cookie.insert(0, acc.get("cookie", ""))
 
-        self.enabled = tk.BooleanVar(value=acc.get("enabled", True))
-        ttk.Checkbutton(body, text="Enabled", variable=self.enabled).grid(
-            row=5, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
-        hint(6, "Auto-rejoin keeps enabled accounts in game.")
+        self.enabled = acc.get("enabled", True)  # turned on/off from the main list, not here
         self.fullscreen = tk.BooleanVar(value=acc.get("fullscreen", False))
         ttk.Checkbutton(body, text="Launch Maximized", variable=self.fullscreen).grid(
-            row=7, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
-        hint(8, "Its Roblox window fills the screen.")
+            row=7, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
 
         self.game = GameFrame(body, acc.get("place_id"), acc.get("link_code", ""))
         self.game.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(px(16), 0))
 
         btns = ttk.Frame(body)
         btns.grid(row=10, column=0, columnspan=2, sticky="e", pady=(px(18), px(0)))
-        ttk.Button(btns, text="Save", command=self.save).pack(side="left")
+        ttk.Button(btns, text="Apply", command=self.save).pack(side="left")
         ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="left", padx=(px(8), 0))
         self.bind("<Escape>", lambda e: self.destroy())
 
@@ -3367,7 +3351,7 @@ class AccountDialog(tk.Toplevel):
         except Exception:  # no internet right now: keep the old name, fixed on next check
             name = self.old_name or "account"
         self.result = {"name": name, "cookie": cookie, "place_id": place,
-                       "link_code": code, "enabled": self.enabled.get(),
+                       "link_code": code, "enabled": self.enabled,
                        "fullscreen": self.fullscreen.get()}
         self.destroy()
 
