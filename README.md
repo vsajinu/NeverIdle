@@ -5,6 +5,11 @@ Roblox multi-account auto rejoiner: a small Windows app that runs several Roblox
 > Not affiliated with or endorsed by Roblox Corporation. Running multiple accounts and
 > automating joins may break Roblox's Terms of Use. Use it at your own risk.
 
+## Requirements
+
+- Windows 10 or 11 (64-bit)
+- Google Chrome or Microsoft Edge for the browser login features
+
 ## Download
 
 To download, click on [releases](https://github.com/vsajinu/NeverIdle/releases) and download the latest zip (usually at the top), once it's downloaded extract it onto a folder on your desktop somewhere and then run it.
@@ -21,11 +26,6 @@ PC can read it. Older configs are encrypted automatically the first time 1.0.3 o
 - **Don't press "Log Out"** in a browser window this app opened. That signs the account out everywhere, including in this app.
 
 The app only talks to Roblox's own websites. Cookies are never sent anywhere else, and Remote never shows them.
-
-## Requirements
-
-- Windows 10 or 11 (64-bit)
-- Google Chrome or Microsoft Edge for the browser login features
 
 ## Building the installer
 
