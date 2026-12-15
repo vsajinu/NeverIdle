@@ -1211,6 +1211,11 @@ ALERT_KINDS = {
 }
 
 
+def webhook_avatar():
+    """{"avatar_url": the NeverIdle logo, as served by the Remote site} - or nothing."""
+    return {"avatar_url": REMOTE_RELAY.rstrip("/") + "/icon.png"} if REMOTE_RELAY.startswith("https://") else {}
+
+
 def discord_cfg(d):
     d = dict(d or {})
     events = dict(d.get("events") or {})
@@ -4418,7 +4423,7 @@ class App(tk.Tk):
         except Exception:
             return
         label, _hint, color, _default, ping = ALERT_KINDS[kind]
-        payload = {"username": "NeverIdle", "allowed_mentions": {"parse": []},
+        payload = {"username": "NeverIdle", **webhook_avatar(), "allowed_mentions": {"parse": []},
                    "embeds": [{"title": f"{label}: {self.shown_name(name) or 'an account'}",
                                "description": detail, "color": color,
                                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -4564,7 +4569,8 @@ class App(tk.Tk):
             if not getattr(self, "discord_alerts", None):
                 self.discord_alerts = DiscordAlerts(self)
             content, allowed = mention_text(d["mention"])
-            payload = {"username": "NeverIdle", "allowed_mentions": allowed or {"parse": []},
+            payload = {"username": "NeverIdle", **webhook_avatar(),
+                       "allowed_mentions": allowed or {"parse": []},
                        "embeds": [{"title": "NeverIdle is connected ✓", "color": 0xE6E6E6,
                                    "description": "Alerts you turned on will show up in this channel.",
                                    "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
