@@ -29,29 +29,29 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 
 ## Features
 
-| Feature | Description | How to |
-|:---|:---:|---:|
-| Multiple Windows | Run several Roblox windows at once, one account each | **Open NeverIdle before Roblox** so Roblox allows more than one window |
-| Auto-Rejoin | Checks every window every few seconds and rejoins the account if it crashed, closed, froze, got disconnected or kicked, sits on the home screen, or never got into a game. If the internet drops, it waits for it to come back | Press **Start** |
-| Launch Selected | Launches only the accounts you pick, without turning on auto-rejoin | Select accounts, then press **Launch Selected** (**Select All** selects every account) |
-| Online Dots | Shows which accounts are **in game** (green) or **online** (blue), even when auto-rejoin is off | Always on |
-| Runtime and PID | Shows how long each account's Roblox window has been open and its process ID, even when auto-rejoin is off | Always on |
-| Game Names | Looks up each account's game and shows it with its server type, e.g. *Bee Swarm Simulator (Private Server)*, on the PC and in Remote | Always on |
-| Add Accounts | Add an account by logging in normally or by pasting its cookie | **Add ▾ → Log In With Browser**, or **Add With Cookie** |
-| Browser | Opens Chrome already logged in as the account, with its own profile per account | Select an account, then press **Browser** |
-| Per-Account Game | Each account can have its own public server or private server, and can launch maximized | Select an account, then press **Edit** |
-| FPS Cap | Caps an account's Roblox window at 5, 10, 15, 20 or 30 FPS to save CPU and GPU. Works on windows that are already open, and the window you're using always runs at full speed | Select an account, press **Edit**, then use the **FPS Cap** arrows |
-| Kill | Closes the selected accounts' Roblox windows. With every account selected it reads **Kill All** and closes every Roblox window | Select accounts, then press **Kill** |
-| Hide Username/PID | Hides account names and process IDs for screen sharing | Tick **Hide Username/PID** |
-| Activity Log | Every event with its level (SUCCESS, INFO, WARNING, ERROR, RETRY). Search, filter by account or clear it | The **Activity** panel under the accounts |
-| Tray Cleanup | Closes Roblox's leftover background tray processes, but never the one Roblox still needs | Automatic |
-| Information | **Statistics**: session uptime, playtime today, successful and failed rejoins, connection uptime, longest session and average recovery time, overall and per account (kept for 30 days). **Monitor**: live CPU, memory, GPU and disk use of every Roblox window | The **chart button**, bottom right |
-| Remote | Watch and control NeverIdle from your phone or another computer, from anywhere, through [neveridle-remote.onrender.com](https://neveridle-remote.onrender.com). Pair a device with a one-time code or QR code; everything is end-to-end encrypted. New devices start as View only; give one Control in Settings | **Settings → Remote → Pair Device**, and **Devices** to manage them |
-| Discord | Shows what you're running on your Discord profile (game, how many accounts, how long) with a **Get NeverIdle** button, and can post alerts to a channel through a webhook (disconnects, crashes, freezes, failed rejoins) with an optional ping | The **Discord button**, bottom right |
-| Start With Windows | Opens NeverIdle when you sign in, and can start rejoining on its own, so it runs unattended after a restart | **Settings → Start With Windows** and **Auto-Rejoin on Startup** |
-| Close Settings | Choose whether the close button minimizes NeverIdle to the tray or exits it | **Settings → Close Settings** |
-| Setup Wizard | Walks you through adding accounts and picking startup options on first launch | Run it again from **Settings** |
-| Update Notifications | An **Update** button appears when a new version is released | Bottom right of the app |
+| Feature | Description |
+|:---|:---:|
+| Multiple Windows | Run several Roblox windows at once, one account each |
+| Auto-Rejoin | Checks every window every few seconds and rejoins the account if it crashed, closed, froze, got disconnected or kicked, sits on the home screen, or never got into a game. If the internet drops, it waits for it to come back |
+| Launch Selected | Launches only the accounts you pick, without turning on auto-rejoin |
+| Online Dots | Shows which accounts are **in game** (green) or **online** (blue), even when auto-rejoin is off |
+| Runtime and PID | Shows how long each account's Roblox window has been open and its process ID, even when auto-rejoin is off |
+| Game Names | Looks up each account's game and shows it with its server type, e.g. *Bee Swarm Simulator (Private Server)*, on the PC and in Remote |
+| Add Accounts | Add an account by logging in normally or by pasting its cookie |
+| Browser | Opens Chrome already logged in as the account, with its own profile per account |
+| Per-Account Game | Each account can have its own public server or private server, and can launch maximized |
+| FPS Cap | Caps an account's Roblox window at 5, 10, 15, 20 or 30 FPS to save CPU and GPU. Works on windows that are already open, and the window you're using always runs at full speed |
+| Kill | Closes the selected accounts' Roblox windows. With every account selected it reads **Kill All** and closes every Roblox window |
+| Hide Username/PID | Hides account names and process IDs for screen sharing |
+| Activity Log | Every event with its level (SUCCESS, INFO, WARNING, ERROR, RETRY). Search, filter by account or clear it |
+| Tray Cleanup | Closes Roblox's leftover background tray processes, but never the one Roblox still needs |
+| Information | **Statistics**: session uptime, playtime today, successful and failed rejoins, connection uptime, longest session and average recovery time, overall and per account (kept for 30 days). **Monitor**: live CPU, memory, GPU and disk use of every Roblox window |
+| Remote | Watch and control NeverIdle from your phone or another computer, from anywhere, through [neveridle-remote.onrender.com](https://neveridle-remote.onrender.com). Pair a device with a one-time code or QR code; everything is end-to-end encrypted. New devices start as View only; give one Control in Settings |
+| Discord | Shows what you're running on your Discord profile (game, how many accounts, how long) with a **Get NeverIdle** button, and can post alerts to a channel through a webhook (disconnects, crashes, freezes, failed rejoins) with an optional ping |
+| Start With Windows | Opens NeverIdle when you sign in, and can start rejoining on its own, so it runs unattended after a restart |
+| Close Settings | Choose whether the close button minimizes NeverIdle to the tray or exits it |
+| Setup Wizard | Walks you through adding accounts and picking startup options on first launch |
+| Update Notifications | An **Update** button appears when a new version is released |
 
 ## Preview (Version 1.2)
 
