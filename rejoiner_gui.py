@@ -144,6 +144,7 @@ CARD = FIELD          # panels
 ROW_ALT = FIELD       # no stripes
 ACCENT = "#0078d4"
 ACCENT_HOVER = "#4ca0e8"
+HILITE = "#4a4a4a"     # hover / selected: light grey, not blue
 PINK = "#ff6b6b"
 CYAN = "#22d3ee"
 GREEN = "#34d399"
@@ -212,7 +213,7 @@ class DarkMessages:
         body = ttk.Frame(win, padding=(px(18), px(16), px(18), px(14)))
         body.pack(fill="both", expand=True)
         glyph, color = self.ICONS[kind]
-        tk.Label(body, text=glyph, bg=BG, fg=globals()[color], font=(FONT, 20, "bold")).grid(
+        tk.Label(body, text=glyph, bg=BG, fg=globals()[color], font=(FONT, 20)).grid(
             row=0, column=0, sticky="n", padx=(0, px(14)))
         ttk.Label(body, text=message, wraplength=px(420), justify="left").grid(
             row=0, column=1, sticky="w")
@@ -297,7 +298,7 @@ class DarkMenu:
             item = tk.Label(inner, text=label, bg=BG, fg=FG, font=(FONT, 10), anchor="w",
                             padx=px(14), pady=px(7), cursor="hand2")
             item.pack(fill="x")
-            item.bind("<Enter>", lambda e, w=item: w.configure(bg=SELECT))
+            item.bind("<Enter>", lambda e, w=item: w.configure(bg=HILITE))
             item.bind("<Leave>", lambda e, w=item: w.configure(bg=BG))
             item.bind("<ButtonRelease-1>", lambda e, c=command: (self.close(), c()))
         win.geometry(f"+{x}+{y}")
@@ -564,7 +565,7 @@ def apply_theme(root):
     s.theme_use("clam")
     s.configure(".", background=BG, foreground=FG, fieldbackground=FIELD,
                 bordercolor=BORDER, lightcolor=BG, darkcolor=BG,
-                troughcolor=FIELD, selectbackground=SELECT, selectforeground=FG,
+                troughcolor=FIELD, selectbackground=HILITE, selectforeground=FG,
                 insertcolor=FG, arrowcolor=FG, font=(FONT, 10))
     s.map(".", foreground=[("disabled", FG_DIM)])
     # flat square buttons: window-coloured, thin dark edge, lighter on hover.
@@ -574,7 +575,7 @@ def apply_theme(root):
         s.configure(name, background=BTN, foreground=fg, bordercolor=BORDER,
                     lightcolor=BTN, darkcolor=BTN, focuscolor=BTN, borderwidth=1,
                     padding=(px(14) if bold else px(10), px(4)),
-                    font=(FONT, 10, "bold") if bold else (FONT, 10),
+                    font=(FONT, 10),
                     width=-4)  # size to the text (theme default is a wide minimum)
         s.map(name, background=[("disabled", BTN), ("pressed", BTN_PRESSED), ("active", BTN_HOVER)],
               lightcolor=[("pressed", BTN_PRESSED), ("active", BTN_HOVER)],
@@ -583,7 +584,7 @@ def apply_theme(root):
     s.configure("Card.TFrame", background=CARD)
     s.configure("Card.TLabel", background=CARD, foreground=FG)
     s.configure("CardDim.TLabel", background=CARD, foreground=FG_DIM, font=(FONT, 9))
-    s.configure("Section.TLabel", background=BG, foreground=FG_DIM, font=(FONT, 9, "bold"))
+    s.configure("Section.TLabel", background=BG, foreground=FG_DIM, font=(FONT, 9))
     for w in ("TEntry", "TSpinbox"):
         s.configure(w, fieldbackground=ENTRY, foreground=FG, insertcolor=FG, bordercolor=ENTRY,
                     lightcolor=ENTRY, darkcolor=ENTRY, background=BTN)
@@ -600,11 +601,11 @@ def apply_theme(root):
     s.configure("Treeview", background=FIELD, fieldbackground=FIELD, foreground=FG,
                 bordercolor=FIELD, lightcolor=FIELD, darkcolor=FIELD, rowheight=px(32),
                 font=(FONT, 11))
-    s.map("Treeview", background=[("selected", SELECT)])
+    s.map("Treeview", background=[("selected", HILITE)])
     # the accounts list and its Online column: no frame element (it insets the content
     # 2px), so the two sit flush and their header bars join into one
     s.layout("Flush.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
-    s.map("Flush.Treeview", background=[("selected", SELECT)])
+    s.map("Flush.Treeview", background=[("selected", HILITE)])
     # no expand-arrow space in the first column: it only holds the presence dot
     s.layout("Treeview.Item", [("Treeitem.padding", {"sticky": "nswe", "children": [
         ("Treeitem.image", {"side": "left", "sticky": ""}),
@@ -3247,7 +3248,7 @@ class OnboardingWizard(tk.Toplevel):
     # ---- helpers
     def label(self, text, size=10, color=FG, bold=False, pady=(0, 0), wrap=True):
         lbl = tk.Label(self.content, text=text, bg=BG, fg=color, justify="left", anchor="w",
-                       font=(FONT, size, "bold") if bold else (FONT, size),
+                       font=(FONT, size),
                        wraplength=px(self.W) if wrap else 0)
         lbl.pack(fill="x", pady=pady)
         return lbl
@@ -3320,7 +3321,7 @@ class OnboardingWizard(tk.Toplevel):
         ttk.Button(btns, text="🌐  Log In With Browser", style="Accent.TButton",
                    command=self.app.add_via_browser).pack(side="left")
         ttk.Button(btns, text="🍪  Add With Cookie", command=self.add_cookie).pack(side="left", padx=(px(8), 0))
-        self.label("ADDED SO FAR", 9, ACCENT_HOVER, bold=True, pady=(px(18), px(4)))
+        self.label("ADDED SO FAR", 9, FG, bold=True, pady=(px(18), px(4)))
         self.added = self.label("", 10)
         self.refresh_added()
 
@@ -3451,41 +3452,6 @@ class App(tk.Tk):
     # ---------------------------------------------------------------- layout
     def build_ui(self):
 
-        top = ttk.Frame(self, padding=(px(14), px(8), px(14), px(0)))
-        top.pack(fill="x")
-        self.add_btn = ttk.Button(top, text="＋  Add  ▾", command=self.show_add_menu)
-        self.add_btn.pack(side="left")
-        self.add_menu = DarkMenu(self)
-        self.add_menu.add_command(label="🍪  Add With Cookie", command=self.add)
-        self.add_menu.add_command(label="🌐  Log In With Browser", command=self.add_via_browser)
-        gap = (px(6), 0)  # same space between every toolbar item
-        for text, cmd in [("✎  Edit", self.edit), ("✕  Remove", self.remove),
-                          ("⏻  On / Off", self.toggle), ("🌐  Browser", self.open_browser),
-                          ("☑  Select All", self.select_all),
-                          ("⟳  Launch Selected", self.rejoin_selected)]:
-            ttk.Button(top, text=text, command=cmd).pack(side="left", padx=gap)
-        self.hide_names = tk.BooleanVar(value=self.cfg["hide_usernames"])
-        # drawn checkbox (full size on any DPI, real checkmark like Account Manager)
-        hide = tk.Label(top, text="  Hide Usernames", font=(FONT, 9), bg=BG, fg=FG, compound="left",
-                        image=self.box_on if self.hide_names.get() else self.box_off, cursor="hand2")
-        hide.pack(side="left", padx=(px(12), 0))
-
-        def flip_hide(_e=None):
-            self.hide_names.set(not self.hide_names.get())
-            hide.configure(image=self.box_on if self.hide_names.get() else self.box_off)
-            self.toggle_hide_names()
-
-        hide.bind("<Button-1>", flip_hide)
-
-        self.stop_btn = ttk.Button(top, text="■  Stop", command=self.stop, state="disabled",
-                                   style="Danger.TButton")
-        # packed "before" the left buttons so Start/Stop always get their space first
-        self.stop_btn.pack(side="right", before=self.add_btn)
-        self.start_btn = ttk.Button(top, text="▶  Start", command=self.start, style="Accent.TButton")
-        self.start_btn.pack(side="right", padx=(0, px(6)), before=self.add_btn)
-        self.kill_btn = ttk.Button(top, text="Kill", command=self.kill_selected, style="Danger.TButton")
-        self.kill_btn.pack(side="right", padx=(0, px(6)), before=self.add_btn)
-
         # footer goes in first so it stays visible when the window is small
         foot = tk.Frame(self, bg=BG)
         foot.pack(side="bottom", fill="x", padx=px(14), pady=(px(0), px(8)))
@@ -3522,15 +3488,23 @@ class App(tk.Tk):
         self.foot = foot  # the "update available" button goes here when there is one
         self.pulse_on = False
 
+        # body: every control in a panel down the right; on the left the accounts list
+        # and, underneath it, the activity log
+        body = tk.Frame(self, bg=BG)
+        body.pack(fill="both", expand=True, padx=px(14), pady=(px(12), px(10)))
+        self.build_side_panel(body)
+        mid = tk.Frame(body, bg=BG)
+        mid.pack(side="left", fill="both", expand=True)
+
         # activity log card
-        log_outer, log_card = make_card(self)
-        log_outer.pack(side="bottom", fill="x", padx=px(14), pady=(px(0), px(10)))
+        log_outer, log_card = make_card(mid)
+        log_outer.pack(side="bottom", fill="x", pady=(px(8), 0))
         self.build_log_panel(log_card)
 
         # accounts card
         cols = ("on", "name", "game", "server", "status", "runtime", "pid")
-        card_outer, card = make_card(self)
-        card_outer.pack(fill="both", expand=True, padx=px(14), pady=px(8))
+        card_outer, card = make_card(mid)
+        card_outer.pack(side="left", fill="both", expand=True)
         frame = tk.Frame(card, bg=CARD)
         frame.pack(fill="both", expand=True)  # header bar runs edge to edge of the card
         self.tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="extended",
@@ -3541,10 +3515,11 @@ class App(tk.Tk):
                                    ("runtime", "Runtime", 90, "center"),
                                    ("pid", "PID", 70, "center")]:
             self.tree.heading(c, text=text, anchor=anchor)
-            self.tree.column(c, width=px(w), anchor=anchor, stretch=(c == "game"))
-        # Username first, then the on/off tick. Server is shown inside the Game column;
+            self.tree.column(c, width=px(w), anchor=anchor, stretch=False)
+        self.tree.column("game", minwidth=px(120))
+        # The on/off tick, then Username. Server is shown inside the Game column;
         # Status is kept in the data (the row colour still follows it) but not shown
-        self.tree.configure(displaycolumns=("name", "on", "game", "runtime", "pid"))
+        self.tree.configure(displaycolumns=("on", "name", "game", "runtime", "pid"))
         self.tree.tag_configure("alt", background=ROW_ALT)
         for tag, color in [("good", GREEN), ("warn", YELLOW), ("bad", PINK), ("idle", FG_DIM)]:
             self.tree.tag_configure(tag, foreground=color)
@@ -3574,19 +3549,22 @@ class App(tk.Tk):
         self.tree.configure(yscrollcommand=tree_scrolled)
         self.dot_tree.configure(yscrollcommand=dots_scrolled)
         sy.pack(side="right", fill="y")
-        self.dot_tree.pack(side="right", fill="y")
-        self.tree.pack(side="left", fill="both", expand=True)
+        # one line, left to right: Username, tick, Game (as wide as its text), Runtime, PID,
+        # Online; an empty list after them carries the header bar to the right edge
+        self.tree.pack(side="left", fill="y")
+        self.dot_tree.pack(side="left", fill="y")
+        self.list_fill = ttk.Treeview(frame, columns=("x",), show="headings", selectmode="none",
+                                      style="Flush.Treeview")
+        self.list_fill.heading("x", text="")
+        self.list_fill.column("x", width=1, minwidth=1, stretch=True)
+        self.list_fill.pack(side="left", fill="both", expand=True)
+        self.list_fill.bind("<ButtonPress-1>", lambda e: self.tree.selection_remove(self.tree.selection()))
+        self.list_fill.bind("<MouseWheel>", lambda e: self.tree.yview_scroll(int(-e.delta / 120), "units"))
+        self.list_frame = frame
         self.tree.bind("<<TreeviewSelect>>",
                        lambda e: self.dot_tree.selection_set(
                            [r for r in self.tree.selection() if self.dot_tree.exists(r)]), add="+")
-        # Tk's own column stretching can leave a few pixels empty at the right end of the
-        # header bar (a dark notch before Online): let Game take up exactly what's left
-        def fill_width(e):
-            others = sum(self.tree.column(c, "width") for c in self.tree["displaycolumns"] if c != "game")
-            want = max(self.tree.column("game", "minwidth"), e.width - others)
-            if self.tree.column("game", "width") != want:
-                self.tree.column("game", width=want)
-        self.tree.bind("<Configure>", fill_width, add="+")
+        frame.bind("<Configure>", lambda e: self.fit_game_column(), add="+")
         self.dot_tree.bind("<ButtonPress-1>", self.dot_click)
         self.dot_tree.bind("<Double-1>", lambda e: (self.edit(), "break")[1])
         self.tree.bind("<Double-1>", lambda e: self.edit())
@@ -3600,6 +3578,68 @@ class App(tk.Tk):
         self.tree.bind("<ButtonRelease-1>", self.drag_end, add="+")
         self.tree.bind("<Control-Up>", lambda e: (self.move_selected(-1), "break")[1])
         self.tree.bind("<Control-Down>", lambda e: (self.move_selected(1), "break")[1])
+
+    def fit_game_column(self):
+        """Game is as wide as its longest text (so Runtime, PID and Online sit right
+        after it), but never so wide that they'd be pushed out of a narrow window."""
+        import tkinter.font as tkfont
+        if not hasattr(self, "_list_font"):
+            self._list_font = tkfont.Font(font=(FONT, 11))
+            self._head_font = tkfont.Font(font=(FONT, 10))
+        texts = [self.tree.set(r, "game") for r in self.tree.get_children()]
+        need = max([self._list_font.measure(t) for t in texts] + [self._head_font.measure("Game")]) + px(28)
+        others = sum(self.tree.column(c, "width") for c in self.tree["displaycolumns"] if c != "game")
+        room = self.list_frame.winfo_width() - others - px(self.DOT_COL_W) - px(24)
+        want = max(px(120), min(need, room)) if room > 0 else need
+        if abs(self.tree.column("game", "width") - want) > 1:
+            self.tree.column("game", width=want)
+
+    def build_side_panel(self, parent):
+        """Every control, in a panel right of the accounts list: Start / Stop and Kill on
+        top, then the account buttons, then Hide Usernames."""
+        side = tk.Frame(parent, bg=BG)
+        side.pack(side="right", fill="y", padx=(px(12), 0))
+        side.columnconfigure(0, weight=1, uniform="side")
+        side.columnconfigure(1, weight=1, uniform="side")
+        gap = px(6)
+
+        def place(widget, row, col, span=1, top=0):
+            widget.grid(row=row, column=col, columnspan=span, sticky="ew",
+                        padx=(0 if col == 0 else gap // 2, 0 if col + span == 2 else gap // 2),
+                        pady=(top, gap))
+
+        self.start_btn = ttk.Button(side, text="▶  Start", command=self.start, style="Accent.TButton")
+        place(self.start_btn, 0, 0)
+        self.stop_btn = ttk.Button(side, text="■  Stop", command=self.stop, state="disabled",
+                                   style="Danger.TButton")
+        place(self.stop_btn, 0, 1)
+        self.kill_btn = ttk.Button(side, text="Kill", command=self.kill_selected, style="Danger.TButton")
+        place(self.kill_btn, 1, 0, span=2)
+
+        tk.Label(side, text="✦ ACCOUNTS", bg=BG, fg=FG, font=(FONT, 9), anchor="w").grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(px(10), px(4)))
+        self.add_btn = ttk.Button(side, text="＋  Add  ▾", command=self.show_add_menu)
+        place(self.add_btn, 3, 0)
+        self.add_menu = DarkMenu(self)
+        self.add_menu.add_command(label="🍪  Add With Cookie", command=self.add)
+        self.add_menu.add_command(label="🌐  Log In With Browser", command=self.add_via_browser)
+        buttons = [("✎  Edit", self.edit), ("✕  Remove", self.remove), ("⏻  On / Off", self.toggle),
+                   ("☑  Select All", self.select_all), ("🌐  Browser", self.open_browser)]
+        for n, (text, cmd) in enumerate(buttons, start=1):
+            place(ttk.Button(side, text=text, command=cmd), 3 + n // 2, n % 2)
+        place(ttk.Button(side, text="⟳  Launch Selected", command=self.rejoin_selected), 6, 0, span=2)
+
+        self.hide_names = tk.BooleanVar(value=self.cfg["hide_usernames"])
+        hide = tk.Label(side, text="  Hide Usernames", font=(FONT, 9), bg=BG, fg=FG, compound="left",
+                        image=self.box_on if self.hide_names.get() else self.box_off, cursor="hand2")
+        hide.grid(row=7, column=0, columnspan=2, sticky="w", pady=(px(8), 0))
+
+        def flip_hide(_e=None):
+            self.hide_names.set(not self.hide_names.get())
+            hide.configure(image=self.box_on if self.hide_names.get() else self.box_off)
+            self.toggle_hide_names()
+
+        hide.bind("<Button-1>", flip_hide)
 
     # ---------------------------------------------------------- online dots
     def sync_dots(self):
@@ -3801,15 +3841,15 @@ class App(tk.Tk):
         self.render_log()
 
     # ------------------------------------------------------------ activity log
-    LOG_FONT = ("Cascadia Mono", 9)
+    LOG_FONT = (FONT, 9)
 
     def build_log_panel(self, card):
         hdr = tk.Frame(card, bg=CARD)
         hdr.pack(fill="x", padx=px(12), pady=(px(6), px(2)))
-        self.log_arrow = tk.Label(hdr, text="▾", bg=CARD, fg="#8a8a8a", font=(FONT, 10, "bold"),
+        self.log_arrow = tk.Label(hdr, text="▾", bg=CARD, fg="#8a8a8a", font=(FONT, 10),
                                   cursor="hand2")
         self.log_arrow.pack(side="left")
-        title = tk.Label(hdr, text="ACTIVITY", bg=CARD, fg="#8a8a8a", font=(FONT, 9, "bold"),
+        title = tk.Label(hdr, text="ACTIVITY", bg=CARD, fg="#8a8a8a", font=(FONT, 9),
                          cursor="hand2")
         title.pack(side="left", padx=(px(4), 0))
         self.log_count = tk.Label(hdr, text="", bg=CARD, fg="#8a8a8a", font=(FONT, 8))
@@ -3818,11 +3858,12 @@ class App(tk.Tk):
             w.bind("<Button-1>", lambda e: self.toggle_log_panel())
 
         tools = self.log_tools = tk.Frame(hdr, bg=CARD)
-        tools.pack(side="right")
+        tools.pack(side="right", padx=(px(12), 0))
         # search box with a placeholder
         sw = tk.Frame(tools, bg=FIELD, highlightthickness=1, highlightbackground=BORDER,
                       highlightcolor=ACCENT)
-        sw.pack(side="left", padx=(0, px(8)))
+        # buttons are packed first (right to left), so when it's narrow the search box shrinks
+        self.log_search_wrap = sw
         tk.Label(sw, text="🔍", bg=FIELD, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(6), 0))
         self.log_search = tk.Entry(sw, bg=FIELD, fg=FG, insertbackground=FG, relief="flat", bd=0,
                                    font=(FONT, 9), width=22)
@@ -3853,29 +3894,34 @@ class App(tk.Tk):
 
         self.log_acc_btn = ttk.Button(tools, text="All Accounts  ▾", command=self.pick_log_account,
                                       style="Card.TButton")
-        self.log_acc_btn.pack(side="left", padx=(0, px(8)))
-        ttk.Button(tools, text="Export", command=self.export_logs, style="Card.TButton").pack(side="left")
-        ttk.Button(tools, text="Clear", command=self.clear_logs, style="Card.TButton").pack(
-            side="left", padx=(px(8), 0))
+        ttk.Button(tools, text="Clear", command=self.clear_logs, style="Card.TButton").pack(side="right")
+        ttk.Button(tools, text="Export", command=self.export_logs, style="Card.TButton").pack(
+            side="right", padx=(0, px(8)))
+        self.log_acc_btn.pack(side="right", padx=(0, px(8)))
+        sw.pack(side="right", padx=(0, px(8)))
 
         wrap = self.log_wrap = tk.Frame(card, bg=CARD)
         wrap.pack(fill="x", padx=px(2), pady=(px(0), px(6)))
         box = self.log_box = tk.Text(wrap, height=8, state="disabled", font=self.LOG_FONT,
                                      bg=CARD, fg="#e6e6e6", insertbackground=FG, relief="flat",
-                                     bd=0, highlightthickness=0, selectbackground=SELECT,
+                                     bd=0, highlightthickness=0, selectbackground=HILITE,
                                      padx=px(10), pady=px(4), wrap="word", cursor="arrow")
         sb = ttk.Scrollbar(wrap, orient="vertical", command=box.yview)
         box.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         box.pack(side="left", fill="x", expand=True)
         import tkinter.font as tkfont
-        indent = tkfont.Font(font=self.LOG_FONT).measure("00:00:00  ● WARNING  ")
+        # columns line up with tab stops (Segoe UI isn't fixed-width): time | level | message
+        f = tkfont.Font(font=self.LOG_FONT)
+        tab1 = f.measure("00:00:00") + px(12)
+        indent = tab1 + f.measure("● WARNING") + px(12)
+        box.configure(tabs=(tab1, indent))
         box.tag_configure("line", lmargin2=indent)  # wrapped text lines up under the message
         box.tag_configure("time", foreground="#8a8a8a")
-        box.tag_configure("name", foreground=CYAN, font=("Cascadia Mono", 9, "bold"))
+        box.tag_configure("name", foreground=CYAN, font=(FONT, 9))
         box.tag_configure("msg", foreground="#e6e6e6")
         box.tag_configure("day", foreground="#8a8a8a", justify="center")
-        box.tag_configure("match", background="#264f78")
+        box.tag_configure("match", background="#5a5a5a")
         box.tag_configure("flash", background=BTN_HOVER)
         for lv, (_, color) in LOG_LEVELS.items():
             box.tag_configure("lv_" + lv, foreground=color)
@@ -3891,7 +3937,7 @@ class App(tk.Tk):
         collapsed = self.log_wrap.winfo_manager() == ""
         if collapsed:  # open it
             self.log_wrap.pack(fill="x", padx=px(2), pady=(px(0), px(6)))
-            self.log_tools.pack(side="right")
+            self.log_tools.pack(side="right", padx=(px(12), 0))
             self.log_arrow.configure(text="▾")
             self.log_box.see("end")
         else:
@@ -3912,6 +3958,15 @@ class App(tk.Tk):
                 return False
         return True
 
+    def log_gear_image(self):
+        """The settings gear, sized for the log text (made once)."""
+        if not hasattr(self, "_log_gear"):
+            try:
+                self._log_gear = gear_image(px(14), "#e6e6e6") if _PILImage else None
+            except Exception:
+                self._log_gear = None
+        return self._log_gear
+
     def _insert_log(self, e):
         """Append one entry's line (and a day header when the day changes)."""
         box = self.log_box
@@ -3925,13 +3980,25 @@ class App(tk.Tk):
         start = box.index("end-1c")
         lv = e["lv"] if e["lv"] in LOG_LEVELS else "info"
         label, _ = LOG_LEVELS[lv]
-        box.insert("end", time.strftime("%H:%M:%S", time.localtime(e["t"])) + "  ", ("time", "line"))
-        box.insert("end", "● " if label else "  ", ("lv_" + lv, "line"))
-        box.insert("end", f"{label:<8} ", ("lv_" + lv, "line"))
+        box.insert("end", time.strftime("%H:%M:%S", time.localtime(e["t"])) + "\t", ("time", "line"))
+        box.insert("end", (f"● {label}" if label else "") + "\t", ("lv_" + lv, "line"))
         name = self.shown_name(e["n"])
         if name:
             box.insert("end", name + "  ", ("name", "line"))
-        box.insert("end", e["m"] + "\n", ("msg_error" if lv == "error" else "msg", "line"))
+        tags = ("msg_error" if lv == "error" else "msg", "line")
+        parts = e["m"].split("⚙")
+        for i, part in enumerate(parts):
+            if i:  # the same drawn gear as the settings button, not the font's ⚙
+                gear = self.log_gear_image()
+                if gear:
+                    at = box.index("end-1c")
+                    box.image_create(at, image=gear, align="center", padx=px(1))
+                    for t in tags:
+                        box.tag_add(t, at)
+                else:
+                    box.insert("end", "⚙", tags)
+            box.insert("end", part, tags)
+        box.insert("end", "\n", tags)
         self.log_view.append(e)
         if self.log_query:
             pos = start
@@ -4414,12 +4481,12 @@ class App(tk.Tk):
             tk.Label(head, image=win.logo, bg=BG).pack(side="left", padx=(0, px(10)))
         titles = tk.Frame(head, bg=BG)
         titles.pack(side="left")
-        tk.Label(titles, text="Discord", bg=BG, fg=FG, font=(FONT, 15, "bold")).pack(anchor="w")
+        tk.Label(titles, text="Discord", bg=BG, fg=FG, font=(FONT, 15)).pack(anchor="w")
         tk.Label(titles, text="Your status on Discord, and alerts in a channel you pick.", bg=BG,
                  fg=FG_DIM, font=(FONT, 9)).pack(anchor="w")
 
         def section(title):
-            tk.Label(body, text=f"✦ {title}", bg=BG, fg=ACCENT_HOVER, font=(FONT, 9, "bold")).pack(
+            tk.Label(body, text=f"✦ {title}", bg=BG, fg=FG, font=(FONT, 9)).pack(
                 anchor="w", pady=(px(16), px(4)))
             outer, inner = make_card(body)
             outer.pack(fill="x")
@@ -4461,7 +4528,7 @@ class App(tk.Tk):
 
         # ---- webhook alerts
         box = section("ALERTS IN A CHANNEL")
-        tk.Label(box, text="Webhook URL", bg=CARD, fg=FG, font=(FONT, 10, "bold")).pack(anchor="w")
+        tk.Label(box, text="Webhook URL", bg=CARD, fg=FG, font=(FONT, 10)).pack(anchor="w")
         hint(box, "In Discord: the channel's ⚙ Edit Channel → Integrations → Webhooks → New Webhook → "
                   "Copy Webhook URL. Kept encrypted on this PC.")
         row = tk.Frame(box, bg=CARD)
@@ -4498,7 +4565,7 @@ class App(tk.Tk):
                 self.discord_alerts = DiscordAlerts(self)
             content, allowed = mention_text(d["mention"])
             payload = {"username": "NeverIdle", "allowed_mentions": allowed or {"parse": []},
-                       "embeds": [{"title": "NeverIdle is connected ✓", "color": 0x0078D4,
+                       "embeds": [{"title": "NeverIdle is connected ✓", "color": 0xE6E6E6,
                                    "description": "Alerts you turned on will show up in this channel.",
                                    "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
             if content:
@@ -4525,7 +4592,7 @@ class App(tk.Tk):
         shown_saved()
 
         tk.Frame(box, bg=ROW_ALT, height=1).pack(fill="x", pady=(px(10), px(8)))
-        tk.Label(box, text="Ping Me", bg=CARD, fg=FG, font=(FONT, 10, "bold")).pack(anchor="w")
+        tk.Label(box, text="Ping Me", bg=CARD, fg=FG, font=(FONT, 10)).pack(anchor="w")
         hint(box, "Your Discord user ID (right-click your name → Copy User ID), or a role as &ID. "
                   "Problems (🔔 below) mention it. Leave empty for no ping.")
         mention = ttk.Entry(box, width=30)
@@ -4601,8 +4668,8 @@ class App(tk.Tk):
             state["tab"] = tab
             for k, (lbl, page) in tabs.items():
                 on = k == tab
-                lbl.configure(bg=SELECT if on else BTN, fg=FG if on else FG_DIM,
-                              highlightbackground=SELECT if on else BORDER)
+                lbl.configure(bg=HILITE if on else BTN, fg=FG if on else FG_DIM,
+                              highlightbackground=HILITE if on else BORDER)
                 if k in icons:
                     lbl.configure(image=icons[k][0 if on else 1])
                 (page.pack if on else page.pack_forget)(**({"fill": "both", "expand": True} if on else {}))
@@ -4625,7 +4692,7 @@ class App(tk.Tk):
                 icons = {}
         win.tab_icons = icons  # keep references, or Tk shows nothing
         for key, text in (("stats", "Statistics"), ("monitor", "Monitor")):
-            lbl = tk.Label(bar, text=("  " + text) if icons else text, font=(FONT, 10, "bold"), bg=BTN,
+            lbl = tk.Label(bar, text=("  " + text) if icons else text, font=(FONT, 10), bg=BTN,
                            fg=FG_DIM, cursor="hand2", compound="left", padx=px(16), pady=px(6),
                            highlightthickness=1, highlightbackground=BORDER)
             lbl.pack(side="left", padx=(0, px(6)))
@@ -4633,7 +4700,7 @@ class App(tk.Tk):
             pages[key] = tk.Frame(content, bg=BG)
             tabs[key] = (lbl, pages[key])
 
-        colors = {"accent": ACCENT_HOVER, "cyan": CYAN, "good": GREEN, "bad": PINK, "warn": YELLOW}
+        colors = {"accent": FG, "cyan": CYAN, "good": GREEN, "bad": PINK, "warn": YELLOW}
 
         def card_grid(parent, spec, per_row, spark=()):
             """Summary cards: value, label, subtitle, and a small history line for keys in spark."""
@@ -4643,7 +4710,7 @@ class App(tk.Tk):
             for n, (key, label, color) in enumerate(spec):
                 outer, inner = make_card(grid)
                 outer.grid(row=n // per_row, column=n % per_row, sticky="nsew", padx=px(4), pady=px(4))
-                value = tk.Label(inner, text="—", bg=CARD, fg=color, font=(FONT, 17, "bold"), anchor="w")
+                value = tk.Label(inner, text="—", bg=CARD, fg=color, font=(FONT, 17), anchor="w")
                 value.pack(fill="x", padx=px(10), pady=(px(6), 0))
                 tk.Label(inner, text=label, bg=CARD, fg=FG, font=(FONT, 9), anchor="w").pack(fill="x", padx=px(10))
                 sub = tk.Label(inner, text="", bg=CARD, fg=FG_DIM, font=(FONT, 8), anchor="w")
@@ -4679,11 +4746,11 @@ class App(tk.Tk):
         sp = pages["stats"]
         head = tk.Frame(sp, bg=BG)
         head.pack(fill="x")
-        tk.Label(head, text="✦ STATISTICS", bg=BG, fg=ACCENT_HOVER, font=(FONT, 11, "bold")).pack(side="left")
+        tk.Label(head, text="✦ STATISTICS", bg=BG, fg=FG, font=(FONT, 11)).pack(side="left")
         tk.Label(head, text="today, since midnight  ·  longest session and last disconnect: all time",
                  bg=BG, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
         stat_cards = card_grid(sp, [(k, label, colors[c]) for k, label, c in self.STATS_LABELS], 4)
-        tk.Label(sp, text="✦ PER ACCOUNT", bg=BG, fg=ACCENT_HOVER, font=(FONT, 9, "bold")).pack(
+        tk.Label(sp, text="✦ PER ACCOUNT", bg=BG, fg=FG, font=(FONT, 9)).pack(
             anchor="w", pady=(px(10), px(4)))
         stat_tree = table(sp, [("name", "Username", 150, "w"), ("session", "Session", 80, "center"),
                                ("play", "Today", 80, "center"), ("ok", "Rejoins", 70, "center"),
@@ -4695,16 +4762,16 @@ class App(tk.Tk):
         mp = pages["monitor"]
         head = tk.Frame(mp, bg=BG)
         head.pack(fill="x")
-        tk.Label(head, text="✦ MONITOR", bg=BG, fg=ACCENT_HOVER, font=(FONT, 11, "bold")).pack(side="left")
-        running = tk.Label(head, text="", bg=BG, fg=GREEN, font=(FONT, 9, "bold"))
+        tk.Label(head, text="✦ MONITOR", bg=BG, fg=FG, font=(FONT, 11)).pack(side="left")
+        running = tk.Label(head, text="", bg=BG, fg=GREEN, font=(FONT, 9))
         running.pack(side="left", padx=(px(10), 0))
         tk.Label(head, text="every Roblox window on this PC  ·  lines: the last 3 minutes",
                  bg=BG, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
-        mon_cards = card_grid(mp, [("clients", "Roblox Windows", FG), ("cpu", "CPU, All Clients", ACCENT_HOVER),
+        mon_cards = card_grid(mp, [("clients", "Roblox Windows", FG), ("cpu", "CPU, All Clients", FG),
                                    ("mem", "Memory, All Clients", CYAN), ("commit", "Commit, All Clients", YELLOW),
                                    ("gpu", "GPU, All Clients", GREEN), ("io", "Read + Write", PINK)],
                               3, spark=("cpu", "mem", "gpu", "io"))
-        tk.Label(mp, text="✦ PER CLIENT", bg=BG, fg=ACCENT_HOVER, font=(FONT, 9, "bold")).pack(
+        tk.Label(mp, text="✦ PER CLIENT", bg=BG, fg=FG, font=(FONT, 9)).pack(
             anchor="w", pady=(px(10), px(4)))
         mon_cols = [("account", "Account", 150, "w"), ("state", "State", 90, "center"),
                     ("pid", "PID", 65, "center"), ("cpu", "CPU", 60, "e"), ("mem", "Memory", 80, "e"),
@@ -4830,6 +4897,7 @@ class App(tk.Tk):
                              tags=self.row_tags(a, i))
         self.tree.selection_set([i for i in sel if self.tree.exists(i)])
         self.sync_dots()
+        self.fit_game_column()
         self.fetch_game_names()
 
     def update_row(self, acc_id):
@@ -4838,6 +4906,7 @@ class App(tk.Tk):
         for i, a in enumerate(self.snapshot_accounts()):
             if a["id"] == acc_id:
                 self.tree.item(acc_id, values=self.row_values(a), tags=self.row_tags(a, i))
+        self.fit_game_column()
 
     def select_all(self):
         """Select every account; if they're all selected already, deselect them all."""
@@ -5488,7 +5557,7 @@ class App(tk.Tk):
         body = ttk.Frame(win, padding=px(18))
         body.pack(fill="both", expand=True)
         relay = (self.cfg["web"].get("relay") or REMOTE_RELAY).rstrip("/")
-        ttk.Label(body, text="Scan with your phone's camera", font=(FONT, 11, "bold")).pack()
+        ttk.Label(body, text="Scan with your phone's camera", font=(FONT, 11)).pack()
         win.qr = tk.Label(body, bd=0, bg=BG)
         win.qr.pack(pady=(px(10), px(10)))
         import webbrowser
@@ -5500,7 +5569,7 @@ class App(tk.Tk):
         link.pack(side="left")
         link.bind("<Button-1>", lambda e: webbrowser.open(relay))
         tk.Label(line, text=" and enter:", font=(FONT, 9), bg=BG, fg=FG_DIM).pack(side="left")
-        win.code = tk.Label(body, font=("Consolas", 26, "bold"), bg=BG, fg=FG, cursor="hand2")
+        win.code = tk.Label(body, font=(FONT, 26), bg=BG, fg=FG, cursor="hand2")
         win.code.pack(pady=(px(4), 0))
         copy_btn = ttk.Button(body, text="Copy Code")
         copy_btn.pack(pady=(px(2), px(4)))
@@ -5517,7 +5586,7 @@ class App(tk.Tk):
         win.timer.pack()
         win.status = tk.Label(body, font=(FONT, 10), bg=BG, fg=FG, wraplength=px(380), justify="center")
         win.status.pack(pady=(px(14), 0))
-        win.check = tk.Label(body, font=("Consolas", 24, "bold"), bg=BG, fg="#6fd08c")
+        win.check = tk.Label(body, font=(FONT, 24), bg=BG, fg="#6fd08c")
         btns = ttk.Frame(body)
         win.btns = btns
         ttk.Button(btns, text="Deny", command=lambda: self.answer_pair(False)).pack(side="left", padx=(0, px(8)))
@@ -5671,7 +5740,7 @@ class App(tk.Tk):
             top = ttk.Frame(body)
             top.grid(row=0, column=0, columnspan=4, sticky="we")
             ttk.Label(top, text="📱  Remote is " + ("on" if on else "off"),
-                      font=(FONT, 11, "bold")).pack(side="left")
+                      font=(FONT, 11)).pack(side="left")
             ttk.Button(top, text="Pair Device", style="Accent.TButton",
                        command=self.pair_device).pack(side="right")
             ttk.Button(top, text="Turn Off" if on else "Turn On",
@@ -5687,7 +5756,7 @@ class App(tk.Tk):
                 cell = ttk.Frame(body)
                 cell.grid(row=i, column=0, sticky="w", pady=(px(14), 0))
                 # the name opens the Remote page (on a paired browser it goes straight to the dashboard)
-                name = tk.Label(cell, text=d["name"], font=(FONT, 10, "bold", "underline"), bg=BG,
+                name = tk.Label(cell, text=d["name"], font=(FONT, 10, "underline"), bg=BG,
                                 fg="#4ca0e8", cursor="hand2")
                 name.pack(anchor="w")
                 name.bind("<Button-1>", lambda e: webbrowser.open(

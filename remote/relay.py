@@ -258,16 +258,16 @@ PAGE = r"""<!DOCTYPE html>
   /* same colors and flat square look as the desktop app */
   :root { --bg:#292929; --card:#1e1f28; --field:#3a3a3a; --row:#2c2d38; --edge:#828790; --border:#0d0d0d;
           --hover:#3a3a3a; --fg:#ffffff; --dim:#a0a0a0; --faint:#8a8a8a; --good:#6fd08c; --warn:#fbbf24;
-          --bad:#ff6b6b; --red:#f87171; --cyan:#22d3ee; --blue:#60a5fa; --accent:#4ca0e8; --select:#0078d4; }
+          --bad:#ff6b6b; --red:#f87171; --cyan:#22d3ee; --blue:#60a5fa; --accent:#4ca0e8; --select:#4a4a4a; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { height:100%; }
-  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif;
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 "Segoe UI", -apple-system, system-ui, Roboto, sans-serif;
          height:100vh; height:100dvh; overflow:hidden; display:flex; flex-direction:column;
          padding:calc(6px + env(safe-area-inset-top)) 10px calc(8px + env(safe-area-inset-bottom)); }
   header { display:flex; align-items:center; gap:10px; padding:4px 2px 8px; flex:none; }
   header img { width:30px; height:30px; border-radius:6px; }
   header h1 { font-size:17px; margin:0; flex:1; }
-  .pill { font-size:12px; font-weight:700; padding:4px 11px; background:var(--bg);
+  .pill { font-size:12px; padding:4px 11px; background:var(--bg);
           border:1px solid var(--border); color:var(--dim); white-space:nowrap; }
   .pill.live { color:var(--good); }
   .tabs { display:flex; gap:6px; flex:none; margin-bottom:8px; }
@@ -278,9 +278,9 @@ PAGE = r"""<!DOCTYPE html>
   .view.on { display:flex; }
   .card { background:var(--card); border:1px solid var(--edge); padding:10px 12px;
           display:flex; flex-direction:column; min-height:0; }
-  .title { display:flex; align-items:center; gap:8px; font-size:11px; font-weight:700; letter-spacing:.06em;
+  .title { display:flex; align-items:center; gap:8px; font-size:11px; letter-spacing:.06em;
            color:var(--faint); margin-bottom:6px; flex:none; }
-  .title .sub { color:var(--faint); font-weight:400; letter-spacing:0; }
+  .title .sub { color:var(--faint); letter-spacing:0; }
   .scroll { overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; min-height:0; }
   /* accounts: like the desktop list, a white header bar edge to edge, no title */
   #accCard { flex:0 1 auto; max-height:46%; padding:0; }
@@ -291,9 +291,9 @@ PAGE = r"""<!DOCTYPE html>
   .thead .on, .acc .on { width:48px; display:flex; justify-content:center; }
   .acc { padding:8px 12px; border-top:1px solid var(--row); }
   .acc:first-child { border-top:0; }
-  .acc .n { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .acc .n { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .acc .n.off { color:var(--faint); }
-  .acc .ck { color:var(--dim); font-weight:400; margin-left:8px; }
+  .acc .ck { color:var(--dim); margin-left:8px; }
   .acc .rt { color:var(--fg); font-variant-numeric:tabular-nums; font-size:13px; }
   .acc .meta { color:var(--dim); font-size:12px; margin:2px 0 0; }
   .acc .meta.good { color:var(--good); } .acc .meta.warn { color:var(--warn); }
@@ -313,17 +313,18 @@ PAGE = r"""<!DOCTYPE html>
   .chip { font-family:inherit; font-size:13px; color:var(--fg); background:var(--bg); border:1px solid var(--border);
           border-radius:0; padding:6px 14px; white-space:nowrap; }
   .chip:active { background:var(--hover); }
-  #log { flex:1; font:11.5px/1.55 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
+  #log { flex:1; font-size:12.5px; line-height:1.55; }
+  #log .t { display:inline-block; min-width:4.6em; } #log .lvl { display:inline-block; min-width:6.4em; }
   #log .l { padding:2px 0 2px 2px; word-break:break-word; }
   #log .l:active { background:var(--select); }
-  #log .t { color:var(--faint); } #log .nm { color:var(--cyan); font-weight:700; }
+  #log .t { color:var(--faint); } #log .nm { color:var(--cyan); }
   #log .day { color:var(--faint); text-align:center; margin:6px 0 2px; font-size:11px; }
   .lv-success { color:#34d399; } .lv-info { color:var(--blue); } .lv-warning { color:var(--warn); }
   .lv-error { color:var(--red); } .lv-retry { color:var(--accent); } .m-error { color:#fca5a5; }
-  mark { background:#264f78; color:inherit; }
+  mark { background:#5a5a5a; color:inherit; }
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; flex:none; }
   .stat { background:var(--card); border:1px solid var(--edge); padding:10px 12px; }
-  .stat .v { font-size:21px; font-weight:800; }
+  .stat .v { font-size:21px; }
   .stat .k { font-size:12px; margin-top:1px; } .stat .s { font-size:11px; color:var(--dim); }
   .c-accent { color:var(--accent); } .c-cyan { color:var(--cyan); } .c-good { color:#34d399; }
   .c-bad { color:var(--bad); } .c-warn { color:var(--warn); }
@@ -343,15 +344,15 @@ PAGE = r"""<!DOCTYPE html>
          border:1px solid var(--border); border-radius:0; padding:9px 4px; white-space:nowrap; }
   .btn:active { background:var(--hover); }
   .btn:disabled { color:var(--dim); }
-  .btn.go { color:var(--good); font-weight:700; }
-  .btn.halt { color:var(--bad); font-weight:700; }
+  .btn.go { color:var(--good); }
+  .btn.halt { color:var(--bad); }
   .btn.danger { color:var(--bad); }
   .acc.can { cursor:pointer; }
   .acc.open { background:var(--row); }
   .acts { display:flex; gap:6px; margin:8px 0 2px; }
   .acts .btn { padding:7px 4px; font-size:13px; }
   #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%);
-           background:var(--select); color:#fff; font-weight:700; padding:7px 14px;
+           background:var(--select); color:#fff; padding:7px 14px;
            opacity:0; transition:opacity .2s; pointer-events:none; }
   /* pairing screen: covers the dashboard until this browser is paired with a PC */
   #pair { position:fixed; inset:0; z-index:5; background:var(--bg); overflow-y:auto; display:none;
@@ -361,42 +362,40 @@ PAGE = r"""<!DOCTYPE html>
   .ptop { display:flex; align-items:center; gap:10px; padding:4px 0 16px; }
   .ptop img { width:30px; height:30px; border-radius:6px; }
   .ptop h1 { font-size:17px; margin:0; flex:1; }
-  .ptop h1 span { color:var(--dim); font-weight:400; }
-  .lock { font-size:11px; font-weight:800; letter-spacing:.06em; color:var(--good); background:#1b2a20;
-          border:1px solid #2e5a3b; padding:4px 9px; white-space:nowrap; }
+  .ptop h1 span { color:var(--dim); }
   .pcard { background:var(--card); border:1px solid var(--edge); padding:22px 20px 20px; }
-  .pcard h2 { font-size:23px; font-weight:800; margin:0 0 4px; }
+  .pcard h2 { font-size:23px; margin:0 0 4px; }
   .pcard .sub { color:var(--dim); font-size:14px; margin:0 0 16px; }
   .steps { list-style:none; counter-reset:step; margin:0 0 20px; padding:0; }
   .steps li { counter-increment:step; display:flex; gap:12px; align-items:flex-start; padding:10px 0;
               border-top:1px solid var(--row); color:#d6d6d6; font-size:14px; line-height:1.45; }
   .steps li:first-child { border-top:0; padding-top:2px; }
   .steps li::before { content:counter(step); flex:none; width:22px; height:22px; margin-top:-1px; display:flex;
-                      align-items:center; justify-content:center; background:var(--select); color:#fff;
-                      font-size:12px; font-weight:800; }
+                      align-items:center; justify-content:center; background:#fff; color:#111;
+                      font-size:12px; }
   .codebox { display:flex; align-items:center; justify-content:center; gap:6px; margin:0 0 12px; }
   .codebox input { flex:1 1 0; min-width:0; max-width:44px; height:54px; padding:0; text-align:center;
-                   font:800 22px/1 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; text-transform:uppercase;
+                   font-family:inherit; font-size:22px; line-height:1; text-transform:uppercase;
                    color:var(--fg); background:var(--field); border:1px solid var(--field);
-                   border-bottom:2px solid var(--edge); border-radius:0; outline:none; caret-color:var(--select); }
-  .codebox input:focus { border-color:var(--select); }
+                   border-bottom:2px solid var(--edge); border-radius:0; outline:none; caret-color:#fff; }
+  .codebox input:focus { border-color:#a0a0a0; }
   .codebox input.full { border-bottom-color:var(--good); }
-  .codebox .dash { color:var(--faint); font-weight:800; flex:none; }
+  .codebox .dash { color:var(--faint); flex:none; }
   .asname { text-align:center; color:var(--dim); font-size:13px; margin:0 0 14px; }
   .asname b { color:var(--fg); }
   .linkbtn { background:none; border:0; padding:0 0 0 6px; color:var(--accent); font:inherit; cursor:pointer;
              text-decoration:underline; }
   #pname { display:none; width:100%; margin:0 0 14px; font-family:inherit; font-size:16px; color:var(--fg);
-           background:var(--field); border:1px solid var(--select); border-radius:0; outline:none; padding:11px 12px; }
+           background:var(--field); border:1px solid #a0a0a0; border-radius:0; outline:none; padding:11px 12px; }
   body.renaming #pname { display:block; } body.renaming .asname { display:none; }
-  .go { display:block; width:100%; font-family:inherit; font-size:15px; font-weight:700; color:#fff;
-        background:var(--select); border:1px solid var(--select); border-radius:0; padding:13px; cursor:pointer; }
+  .go { display:block; width:100%; font-family:inherit; font-size:15px; color:#111;
+        background:#e6e6e6; border:1px solid #e6e6e6; border-radius:0; padding:13px; cursor:pointer; }
   .go:disabled { background:var(--field); border-color:var(--field); color:var(--faint); cursor:default; }
   #pstat { display:none; margin:14px 0 0; padding:10px 12px; background:var(--row); border-left:3px solid var(--select);
            color:#e0e0e0; font-size:14px; line-height:1.45; }
   #pstat.on { display:block; }
   #pstat.err { border-left-color:var(--bad); color:#ffb4b4; }
-  .sas { font:800 32px/1.2 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; letter-spacing:.12em;
+  .sas { font-size:32px; line-height:1.2; letter-spacing:.12em;
          color:var(--good); margin:8px 0 2px; text-align:center; }
   .pfoot { margin-top:16px; color:var(--faint); font-size:13px; }
   .pfoot p { margin:0 0 10px; }
@@ -404,15 +403,19 @@ PAGE = r"""<!DOCTYPE html>
   .pfoot summary { cursor:pointer; color:var(--dim); }
   .pfoot details p { margin:8px 0 0; line-height:1.55; font-size:12.5px; }
   .unpair { margin:4px 2px 0; align-self:flex-start; }
+  .gear { width:1.1em; height:1.1em; vertical-align:-.2em; fill:none; stroke:currentColor; stroke-width:2;
+          stroke-linecap:round; stroke-linejoin:round; }
+  /* one weight everywhere: no bold, only sizes differ (headings, <b>, buttons included) */
+  *, *::before { font-weight:400 !important; }
 </style></head>
 <body>
 <div id="pair">
-  <div class="ptop"><img src="/icon.png" alt=""><h1>NeverIdle <span>Remote</span></h1><span class="lock">🔒 ENCRYPTED</span></div>
+  <div class="ptop"><img src="/icon.png" alt=""><h1>NeverIdle <span>Remote</span></h1></div>
   <div class="pcard">
     <h2>Connect your phone</h2>
     <p class="sub">Keep an eye on your accounts from anywhere. No sign-up, nothing to install.</p>
     <ol class="steps">
-      <li><span>On your PC, open NeverIdle and go to <b>⚙ Settings → Remote → Pair Device</b>.</span></li>
+      <li><span>On your PC, open NeverIdle and go to <b><svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings → Remote → Pair Device</b>.</span></li>
       <li><span>Scan the QR code it shows, or type its code below.</span></li>
       <li><span>Check that both screens show the same 6-digit number, then click <b>Approve</b> on the PC.</span></li>
     </ol>
@@ -427,7 +430,7 @@ PAGE = r"""<!DOCTYPE html>
     <details><summary>How is this kept private?</summary>
       <p>When you pair, your phone and PC agree on a secret key that never leaves them. The server in between only
          forwards scrambled data: it can tell when your PC is online, but not what is sent. Account cookies never
-         leave your PC. Remove a device any time in ⚙ Settings → Remote → Devices.</p></details>
+         leave your PC. Remove a device any time in <svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings → Remote → Devices.</p></details>
   </div>
 </div>
 <header><img src="/icon.png" alt=""><h1>NeverIdle Remote</h1><span id="state" class="pill">…</span></header>
@@ -695,10 +698,11 @@ function hl(text) {
   while ((j = lo.indexOf(qq, i)) !== -1) { out += t.slice(i, j) + '<mark>' + t.slice(j, j + qq.length) + '</mark>'; i = j + qq.length; }
   return out + t.slice(i);
 }
+const GEAR = '<svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';   // the same outline gear as the app's settings button
 function line(l) {
-  const tag = l.label ? '● ' + l.label.padEnd(8, ' ') : ' '.repeat(10);   // plain lines: no dot or label
-  return `<div class="l" data-id="${l.id}"><span class="t">${l.time}</span> <span class="lv-${l.lv}">${tag}</span>` +
-         (l.name ? `<span class="nm">${hl(l.name)}</span>  ` : '') + `<span class="${l.lv === 'error' ? 'm-error' : ''}">${hl(l.m)}</span></div>`;
+  const tag = l.label ? '● ' + l.label : '';   // plain lines: no dot or label
+  return `<div class="l" data-id="${l.id}"><span class="t">${l.time}</span> <span class="lvl lv-${l.lv}">${tag}</span>` +
+         (l.name ? `<span class="nm">${hl(l.name)}</span>  ` : '') + `<span class="${l.lv === 'error' ? 'm-error' : ''}">${hl(l.m).replace(/⚙\uFE0F?/g, GEAR)}</span></div>`;
 }
 let lastDay = null;
 function renderLog(full) {
