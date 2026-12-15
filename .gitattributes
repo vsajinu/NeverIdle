@@ -1,0 +1,3 @@
+# GitHub language stats: show the repo as Python (the app itself is Python)
+*.ps1 linguist-language=Python
+*.iss linguist-language=Python
