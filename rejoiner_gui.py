@@ -871,6 +871,9 @@ def load_config():
         "rounded": bool(cfg.get("rounded", False)),  # was "bubbly" (on by default)
         "onboarded": bool(cfg.get("onboarded", False)),  # the first-run setup wizard was done
         "game_names": dict(cfg.get("game_names", {})),  # place id -> game name (cache)
+        # main window size/position ("WxH+X+Y") and whether it was maximized, at last close
+        "window": {k: v for k, v in dict(cfg.get("window") or {}).items()
+                   if k in ("geometry", "zoomed")},
         # phone view: off by default, home network / Tailscale only, locked behind a random
         # key; controlling from the phone has to be turned on separately
         "web": {"enabled": False, "port": 8765, "control": False, **cfg.get("web", {}),
@@ -3284,6 +3287,9 @@ class App(tk.Tk):
             apply_bubbly(self)
         self.geometry(f"{px(1180)}x{px(720)}")
         self.minsize(px(800), px(460))
+        self._normal_geom = None  # last size/position while not minimized or maximized
+        self.restore_window_geometry()
+        self.bind("<Configure>", self._track_geometry, add="+")
 
         self.lock = threading.Lock()
         self.events = queue.Queue()
@@ -3326,6 +3332,8 @@ class App(tk.Tk):
         dark_titlebar(self)
         taskbar_identity(self)
         self.deiconify()
+        if self.cfg["window"].get("zoomed"):
+            self.state("zoomed")
 
         if not grab_singleton_mutex():
             self.write_log("WARNING: Roblox was already open when this app started. Close every Roblox "
@@ -5086,6 +5094,44 @@ class App(tk.Tk):
         win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         win.grab_set()
 
+    def restore_window_geometry(self):
+        """Put the window back where it was at the last close, if that spot is still on a
+        screen (a monitor may have been unplugged since); else keep the default size."""
+        geom = self.cfg["window"].get("geometry")
+        m = re.fullmatch(r"(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)", str(geom or ""))
+        if not m:
+            return
+        w, h = max(int(m[1]), px(800)), max(int(m[2]), px(460))
+        x, y = int(m[3].replace("+-", "-").lstrip("+")), int(m[4].replace("+-", "-").lstrip("+"))
+        # the title bar must land on a monitor's work area, or the window can't be dragged back
+        rect = _RECT(x, y, x + w, y + px(30))
+        try:
+            on_screen = ctypes.windll.user32.MonitorFromRect(ctypes.byref(rect), 0)  # 0 = DEFAULTTONULL
+        except (AttributeError, OSError):
+            on_screen = True
+        if on_screen:
+            self.geometry(f"{w}x{h}+{x}+{y}")  # "+-8" = 8px left of the screen edge
+            self._normal_geom = f"{w}x{h}+{x}+{y}"
+        else:
+            self.geometry(f"{w}x{h}")
+
+    def _track_geometry(self, e):
+        if e.widget is self and self.state() == "normal":
+            self._normal_geom = self.wm_geometry()
+
+    def save_window_geometry(self):
+        state = self.state()
+        if state == "normal":
+            self._normal_geom = self.wm_geometry()
+        win = dict(self.cfg.get("window") or {})
+        if self._normal_geom:
+            win["geometry"] = self._normal_geom
+        if state in ("normal", "zoomed"):  # minimized: keep what it was before
+            win["zoomed"] = state == "zoomed"
+        with self.lock:
+            self.cfg["window"] = win
+            save_config(self.cfg)
+
     def on_close(self):
         """Quit completely: stop auto-rejoin, any 'Launch Selected' batch, the status
         watcher and the phone view, then end the process. Roblox windows stay open."""
@@ -5106,6 +5152,10 @@ class App(tk.Tk):
             pass
         try:
             self.stat_store.save()
+        except Exception:
+            pass
+        try:
+            self.save_window_geometry()
         except Exception:
             pass
         try:
