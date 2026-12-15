@@ -466,7 +466,7 @@ PAGE = r"""<!DOCTYPE html>
   <div class="pcard">
     <h2>Pair Device</h2>
     <ol class="steps">
-      <li><span>Open Settings → Pair Device in NeverIdle.</span></li>
+      <li><span>Open Settings → Pair Device.</span></li>
       <li><span>Scan the QR code or enter the code below.</span></li>
     </ol>
     <div class="codebox" id="pcode"><input aria-label="Character 1" maxlength="8" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"><input aria-label="Character 2" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 3" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 4" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><span class="dash">–</span><input aria-label="Character 5" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 6" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 7" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 8" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
@@ -476,11 +476,11 @@ PAGE = r"""<!DOCTYPE html>
     <div id="pstat"></div>
   </div>
   <div class="pfoot">
-    <p>No NeverIdle yet? <a href="https://github.com/vsajinu/NeverIdle/releases/latest" target="_blank" rel="noopener">Get it for Windows</a></p>
+    <p>No NeverIdle yet? <a href="https://github.com/vsajinu/NeverIdle/releases/latest" target="_blank" rel="noopener">Download here</a></p>
     <details><summary>How is this kept private?</summary>
       <p>When you pair, your phone and PC agree on a secret key that never leaves them. The server in between only
          forwards scrambled data: it can tell when your PC is online, but not what is sent. Account cookies never
-         leave your PC. Remove a device any time in <svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg> Settings → Devices.</p></details>
+         leave your PC. Remove a device any time in Settings → Devices.</p></details>
   </div>
 </div>
 <header><img src="__ICON_URL__" alt=""><h1>NeverIdle Remote</h1><span id="state" class="pill">…</span></header>
