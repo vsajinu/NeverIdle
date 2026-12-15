@@ -1077,6 +1077,7 @@ class ResourceMonitor:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.idle_deadline = None  # Remote stops sampling when its last viewer leaves
         self._latest = None
         self._history = collections.deque(maxlen=self.KEEP)
         self.stop_evt = threading.Event()
@@ -1102,6 +1103,8 @@ class ResourceMonitor:
         psutil.cpu_percent(None)
         try:
             while not self.stop_evt.is_set():
+                if self.idle_deadline is not None and time.monotonic() >= self.idle_deadline:
+                    break
                 try:
                     self.sample(gpu, ncpu)
                 except Exception:
@@ -1343,8 +1346,7 @@ class DiscordPresence:
             if start:
                 activity["timestamps"] = {"start": int(start)}
             # Discord shows buttons to everyone else, not to you on your own profile
-            activity["buttons"] = [{"label": "Get NeverIdle",
-                                    "url": f"https://github.com/{GITHUB_REPO}/releases/latest"}]
+            activity["buttons"] = [{"label": "Get NeverIdle", "url": REMOTE_RELAY + "/"}]
             try:
                 self._frame(1, {"cmd": "SET_ACTIVITY", "nonce": uuid.uuid4().hex,
                                 "args": {"pid": os.getpid(), "activity": activity}})
@@ -2162,7 +2164,7 @@ class WebView:
 
     Pairing (see remote/relay.py): the PC opens an 8-character code; the phone that enters
     it sends a commitment to its ECDH P-256 key, gets the PC's key, then reveals its own.
-    Both sides show a 6-digit check code and the user clicks Approve here."""
+    Both sides prove possession of the key derived from the code and ECDH secret."""
 
     COMMANDS = {"start", "stop", "rejoin_all", "close_all", "clear_logs", "rejoin", "toggle", "close"}
     NEEDS_ACCOUNT = {"rejoin", "toggle", "close"}
@@ -2170,6 +2172,7 @@ class WebView:
     def __init__(self, app, relay, token):
         from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # pip install cryptography
         self.AESGCM = AESGCM
+        self.monitor = None
         self.app, self.relay = app, relay.rstrip("/")
         self.token = token
         self.room = hashlib.sha256(token.encode()).hexdigest()[:32]
@@ -2245,7 +2248,17 @@ class WebView:
             except (TypeError, ValueError):
                 since = 0
             try:
-                return 200, self.state(since, str(req.get("boot", "")), str(req.get("cleared", "")), control)
+                data = self.state(since, str(req.get("boot", "")), str(req.get("cleared", "")), control)
+                if req.get("monitor") is True:
+                    now = time.monotonic()
+                    start = self.monitor is None or now >= self.monitor.idle_deadline
+                    if start:
+                        self.monitor = ResourceMonitor()
+                    self.monitor.idle_deadline = now + 10
+                    if start:
+                        self.monitor.start()
+                    data["monitor"] = self.app.monitor_summary(self.monitor)
+                return 200, data
             except Exception:  # never kill the page over one bad read (no details: paths)
                 return 500, {"error": "the app couldn't read its state"}
         if op != "cmd":
@@ -2277,8 +2290,10 @@ class WebView:
         """A new 8-character code, valid 120 s. Returns it. Sent to the relay now, or as
         soon as the connection is up."""
         code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
-        self.pairing = {"code": code, "until": time.time() + PAIR_SECONDS, "cid": None, "stage": "open"}
-        self.send({"pair_open": code})
+        lookup = hashlib.sha256(code.encode()).hexdigest().upper()
+        self.pairing = {"code": code, "lookup": lookup, "until": time.time() + PAIR_SECONDS,
+                        "cid": None, "stage": "open"}
+        self.send({"pair_open": lookup})
         return code
 
     def close_pairing(self):
@@ -2296,18 +2311,20 @@ class WebView:
         from cryptography.hazmat.primitives.kdf.hkdf import HKDF
         from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
         p = self.pairing
-        if not p or p["cid"] != cid or time.time() > p["until"] + 60:
+        if not p or p["cid"] != cid or time.time() >= p["until"]:
             return
         try:
             m = json.loads(unb64u(body))
             if m.get("t") == "hello" and p["stage"] == "joined":
                 p["commit"] = unb64u(str(m["commit"]))
                 p["name"] = re.sub(r"[\x00-\x1f]", "", str(m.get("name") or "Device"))[:40] or "Device"
+                if m.get("usePcName") is True:
+                    p["name"] = socket.gethostname()[:40]
                 p["priv"] = ec.generate_private_key(ec.SECP256R1())
                 p["pub"] = p["priv"].public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
                 p["nonce"] = secrets.token_bytes(16)
                 p["stage"] = "hello"
-                self.pair_send(p, {"t": "pc", "pub": b64u(p["pub"]), "nonce": b64u(p["nonce"])})
+                self.pair_send(p, {"t": "pc", "proof": True, "pub": b64u(p["pub"]), "nonce": b64u(p["nonce"])})
             elif m.get("t") == "reveal" and p["stage"] == "hello":
                 phone_pub, phone_nonce = unb64u(str(m["pub"])), unb64u(str(m["nonce"]))
                 if not hmac.compare_digest(hashlib.sha256(phone_pub + phone_nonce).digest(), p["commit"]):
@@ -2317,26 +2334,23 @@ class WebView:
                 salt = hashlib.sha256(f"neveridle-pair|{p['code']}".encode() + phone_pub + p["pub"]
                                       + phone_nonce + p["nonce"]).digest()
 
-                def kdf(info, n):
-                    return HKDF(hashes.SHA256(), n, salt, info.encode()).derive(shared)
-
-                p["key"] = kdf("neveridle device key", 32)
-                p["check"] = f"{int.from_bytes(kdf('neveridle check code', 4), 'big') % 1000000:06d}"
-                p["stage"] = "ask"
-                self.app.post("remote_pair", "ask", p["name"], p["check"])
+                key = HKDF(hashes.SHA256(), 32, salt, b"neveridle device key").derive(shared)
+                expected = hmac.new(key, b"neveridle pair client", hashlib.sha256).digest()
+                if not hmac.compare_digest(expected, unb64u(str(m["proof"]))):
+                    raise ValueError("Invalid pairing proof")
+                p["key"], p["stage"] = key, "verified"
+                self.app.post("remote_pair", "verified", cid)
         except Exception:
             self.pair_send(p, {"t": "bad"})
             self.pairing = None
             self.app.post("remote_pair", "failed", "The pairing didn't work. Make a new code and try again.")
 
-    def answer_pairing(self, ok):
-        """Approve or Deny, clicked on this PC (Tk thread)."""
-        p, self.pairing = self.pairing, None
-        if not p or p["stage"] != "ask":
+    def finish_pairing(self, cid):
+        """Save a verified, still-current pairing on the Tk thread."""
+        p = self.pairing
+        if not p or p["cid"] != cid or p["stage"] != "verified" or time.time() >= p["until"]:
             return None
-        if not ok:
-            self.pair_send(p, {"t": "denied"})
-            return None
+        self.pairing = None
         dev = {"id": secrets.token_hex(8), "name": p["name"], "key": b64u(p["key"]), "role": "view",
                "added": time.time()}
         mac = hmac.new(p["key"], f"ok|{self.room}|{dev['id']}".encode(), hashlib.sha256).digest()
@@ -2363,7 +2377,7 @@ class WebView:
             return
         if frame.get("sys") == "left":
             p = self.pairing
-            if p and p["cid"] == frame.get("cid") and p["stage"] in ("joined", "hello", "ask"):
+            if p and p["cid"] == frame.get("cid") and p["stage"] in ("joined", "hello", "verified"):
                 self.pairing = None
                 self.app.post("remote_pair", "failed", "The phone left before pairing was done.")
             return
@@ -2414,7 +2428,7 @@ class WebView:
                 said_down = False
                 p = self.pairing
                 if p and p["stage"] == "open" and time.time() < p["until"]:
-                    self.send({"pair_open": p["code"]})  # a pairing opened while offline
+                    self.send({"pair_open": p["lookup"]})  # a pairing opened while offline
                 last_ping = time.time()
                 while not self.stop_evt.is_set():
                     try:
@@ -2446,6 +2460,8 @@ class WebView:
 
     def stop(self):
         self.stop_evt.set()
+        if self.monitor:
+            self.monitor.stop()
         try:
             self.ws and self.ws.close()
         except Exception:
@@ -4094,7 +4110,7 @@ class App(tk.Tk):
                     if ev[1] == "show":
                         self.show_from_tray()
                     else:  # Quit from the tray menu: asked for outright, so no "are you sure"
-                        self.after(0, lambda: self.quit_app(confirm=False))
+                        self.after(0, self.quit_app)
                 elif ev[0] == "presence":
                     _, acc_id, state = ev
                     self.presence[acc_id] = state
@@ -4783,7 +4799,7 @@ class App(tk.Tk):
 
             return ttk.Checkbutton(parent, text=label, variable=value, command=save_check)
 
-        presence = check(body, "Show NeverIdle on Discord", d, "presence")
+        presence = check(body, "Rich Discord Presence", d, "presence")
         presence.pack(anchor="w")
         if not DISCORD_APP_ID:
             presence.state(["disabled"])
@@ -4798,15 +4814,9 @@ class App(tk.Tk):
         status = self.discord_status = tk.Label(body, text="", bg=BG, fg=FG_DIM, font=(FONT, 9),
                                                 wraplength=px(400), justify="left")
 
-        def shown_saved():
-            url.delete(0, "end")
-            if d["webhook"]:
-                url.insert(0, "Saved ✓ - paste a new one to change it")
-                url.configure(foreground=FG_DIM)
-
         def save(_e=None):
             text = url.get().strip()
-            if text.startswith("Saved ✓"):
+            if not text and d["webhook"]:
                 return
             if not WEBHOOK_RE.fullmatch(text):
                 status.configure(text="Invalid webhook URL.", fg=PINK)
@@ -4814,7 +4824,7 @@ class App(tk.Tk):
             with self.lock:
                 d["webhook"] = encrypt_cookie(text)
             self.persist()
-            shown_saved()
+            url.delete(0, "end")
             status.configure(text="Saved.", fg=GREEN)
 
         def test():
@@ -4840,21 +4850,18 @@ class App(tk.Tk):
                 with self.lock:
                     d["webhook"] = ""
                 self.persist()
-                shown_saved()
+                url.delete(0, "end")
                 status.configure(text="Removed.", fg=FG_DIM)
 
-        url.bind("<FocusIn>", lambda e: url.get().startswith("Saved ✓") and (
-            url.delete(0, "end"), url.configure(foreground=FG)))
         url.bind("<Return>", save)
         ttk.Button(row, text="Save", command=save).pack(side="left", padx=(px(6), 0))
         ttk.Button(row, text="Send Test", command=test).pack(side="left", padx=(px(6), 0))
         ttk.Button(row, text="Remove", command=remove, style="Danger.TButton").pack(side="left", padx=(px(6), 0))
         status.pack(anchor="w", pady=(px(4), 0))
-        shown_saved()
 
         ping_row = ttk.Frame(body)
         ping_row.pack(fill="x", pady=(px(6), 0))
-        ttk.Label(ping_row, text="Ping (User ID or &Role ID)").pack(side="left")
+        ttk.Label(ping_row, text="Ping (User ID)").pack(side="left")
         mention = ttk.Entry(ping_row, width=24)
         mention.insert(0, d["mention"])
         mention.pack(side="right", padx=(px(16), 0), ipady=px(2))
@@ -4897,6 +4904,40 @@ class App(tk.Tk):
         self.centre_on(win, self)
         win.deiconify()
         dark_titlebar(win)
+
+    def monitor_summary(self, monitor):
+        """One display format for the desktop and paired Remote clients."""
+        snap = monitor.latest()
+        if not snap:
+            return None
+        t, hist = snap["totals"], monitor.history()
+        owner = {}
+        for a in self.snapshot_accounts():
+            pid = self.shown_pid(a["id"])
+            if pid:
+                owner[pid] = self.shown_name(a["name"])
+        n = t["clients"]
+        gb = t["pc_total"] / 1024 ** 3
+        vals = {"clients": (str(n), f"{len(owner)} managed" if n else ""),
+                "cpu": (fmt_cpu(t["cpu"]), f"PC  {t['pc_cpu']:.0f}%"),
+                "mem": (fmt_bytes(t["mem"]), f"PC  {t['pc_mem']:.0f}% of {gb:.0f} GB"),
+                "commit": (fmt_bytes(t["commit"]), ""),
+                "gpu": ((f"{t['gpu']:.0f}%", f"VRAM  {fmt_bytes(t['vram'])}") if t["has_gpu"]
+                        else ("—", "")),
+                "io": (fmt_bytes(t["io"], rate=True),
+                       f"Read {fmt_bytes(t['read'], True)}  ·  Write {fmt_bytes(t['write'], True)}")}
+        rows = sorted(snap["rows"], key=lambda r: (r["pid"] not in owner, owner.get(r["pid"], ""), r["pid"]))
+        clients = []
+        for r in rows:
+            name = owner.get(r["pid"], "Not NeverIdle's")
+            state = "In game" if r["game"] else "Starting…"
+            tag = ("good" if r["game"] else "warn") if r["pid"] in owner else "idle"
+            clients.append((tag, (
+                name, state, self.display_pid(r["pid"]), fmt_cpu(r["cpu"]), fmt_bytes(r["mem"]),
+                fmt_bytes(r["commit"]), fmt_cpu(r["gpu"]), fmt_bytes(r["vram"]), fmt_bytes(r["read"], True),
+                fmt_bytes(r["write"], True), fmt_dur(time.time() - r["started"]))))
+        return {"values": vals, "rows": clients,
+                "history": {k: [h[k] for h in hist] for k in ("cpu", "mem", "gpu", "io")}}
 
     def open_stats(self):
         """Information window behind the chart button (bottom right, next to the gear):
@@ -4954,20 +4995,18 @@ class App(tk.Tk):
             pages[key] = tk.Frame(content, bg=BG)
             tabs[key] = (lbl, pages[key])
 
-        colors = {"accent": FG, "cyan": CYAN, "good": GREEN, "bad": PINK, "warn": YELLOW}
-
         def card_grid(parent, spec, per_row, spark=()):
             """Summary cards: value, label, subtitle, and a small history line for keys in spark."""
             grid = tk.Frame(parent, bg=BG)
             grid.pack(fill="x", pady=(0, px(10)))
             cards = {}
-            for n, (key, label, color) in enumerate(spec):
+            for n, (key, label) in enumerate(spec):
                 outer, inner = make_card(grid)
                 outer.grid(row=n // per_row, column=n % per_row, sticky="nsew", padx=px(4), pady=px(4))
-                value = tk.Label(inner, text="—", bg=CARD, fg=color, font=(FONT, 17), anchor="w")
+                value = tk.Label(inner, text="—", bg=CARD, fg=FG_DIM, font=(FONT, 17), anchor="w")
                 value.pack(fill="x", padx=px(10), pady=(px(6), 0))
                 detail = key in ("play", "last", "longest", "clients", "cpu", "mem", "gpu", "io")
-                tk.Label(inner, text=label, bg=CARD, fg=FG, font=(FONT, 9), anchor="w").pack(
+                tk.Label(inner, text=label, bg=CARD, fg=FG_DIM, font=(FONT, 9), anchor="w").pack(
                     fill="x", padx=px(10), pady=(0, 0 if detail else px(6)))
                 sub = None
                 if detail:
@@ -4977,7 +5016,7 @@ class App(tk.Tk):
                 if key in spark:
                     line = tk.Canvas(inner, height=px(26), bg=CARD, highlightthickness=0, bd=0)
                     line.pack(fill="x", padx=px(10), pady=(px(2), px(8)))
-                cards[key] = (value, sub, line, color)
+                cards[key] = (value, sub, line)
             for c in range(per_row):
                 grid.columnconfigure(c, weight=1, uniform="card")
             return cards
@@ -5002,7 +5041,7 @@ class App(tk.Tk):
 
         # ---- Statistics tab
         sp = pages["stats"]
-        stat_cards = card_grid(sp, [(k, label, colors[c]) for k, label, c in self.STATS_LABELS], 4)
+        stat_cards = card_grid(sp, [(k, label) for k, label, _ in self.STATS_LABELS], 4)
         stat_tree = table(sp, [("name", "Username", 150, "w"), ("session", "Session", 80, "center"),
                                ("play", "Today", 80, "center"), ("ok", "Rejoins", 70, "center"),
                                ("fail", "Failed", 65, "center"), ("uptime", "Uptime", 70, "center"),
@@ -5011,9 +5050,9 @@ class App(tk.Tk):
 
         # ---- Monitor tab
         mp = pages["monitor"]
-        mon_cards = card_grid(mp, [("clients", "Roblox Windows", FG), ("cpu", "CPU, All Clients", FG),
-                                   ("mem", "Memory, All Clients", CYAN), ("commit", "Commit, All Clients", YELLOW),
-                                   ("gpu", "GPU, All Clients", GREEN), ("io", "Read + Write", PINK)],
+        mon_cards = card_grid(mp, [("clients", "Roblox Windows"), ("cpu", "CPU, All Clients"),
+                                   ("mem", "Memory, All Clients"), ("commit", "Commit, All Clients"),
+                                   ("gpu", "GPU, All Clients"), ("io", "Read + Write")],
                               3, spark=("cpu", "mem", "gpu", "io"))
         mon_cols = [("account", "Account", 150, "w"), ("state", "State", 90, "center"),
                     ("pid", "PID", 65, "center"), ("cpu", "CPU", 60, "e"), ("mem", "Memory", 80, "e"),
@@ -5034,7 +5073,7 @@ class App(tk.Tk):
 
         reset_btn = ttk.Button(foot, text="Reset", command=reset, style="Danger.TButton")
 
-        def spark(canvas, values, color, top=None):
+        def spark(canvas, values, top=None):
             """A small line of recent values, scaled to the biggest one (or to top)."""
             canvas.delete("all")
             w, h = canvas.winfo_width(), canvas.winfo_height()
@@ -5047,7 +5086,7 @@ class App(tk.Tk):
             for i, v in enumerate(values):
                 pts += [x0 + i * step, h - 2 - (h - 4) * min(v / hi, 1)]
             canvas.create_line(0, h - 1, w, h - 1, fill=BORDER)
-            canvas.create_line(*pts, fill=color, width=max(1, px(1.5)), smooth=True)
+            canvas.create_line(*pts, fill=FG_DIM, width=max(1, px(1.5)), smooth=True)
 
         def refresh_stats():
             summary, per_account = self.stats_summary()
@@ -5061,46 +5100,21 @@ class App(tk.Tk):
                 stat_tree.insert("", "end", tags=tags, values=tuple(row[c] for c in self.STATS_COLUMNS))
 
         def refresh_monitor():
-            snap = monitor.latest()
-            if not snap:
+            data = self.monitor_summary(monitor)
+            if not data:
                 return
-            t, hist = snap["totals"], monitor.history()
-            owner = {}
-            for a in self.snapshot_accounts():
-                pid = self.shown_pid(a["id"])
-                if pid:
-                    owner[pid] = self.shown_name(a["name"])
-            n = t["clients"]
-            gb = t["pc_total"] / 1024 ** 3
-            vals = {"clients": (str(n), f"{len(owner)} managed" if n else ""),
-                    "cpu": (fmt_cpu(t["cpu"]), f"PC  {t['pc_cpu']:.0f}%"),
-                    "mem": (fmt_bytes(t["mem"]), f"PC  {t['pc_mem']:.0f}% of {gb:.0f} GB"),
-                    "commit": (fmt_bytes(t["commit"]), ""),
-                    "gpu": ((f"{t['gpu']:.0f}%", f"VRAM  {fmt_bytes(t['vram'])}") if t["has_gpu"]
-                            else ("—", "")),
-                    "io": (fmt_bytes(t["io"], rate=True),
-                           f"Read {fmt_bytes(t['read'], True)}  ·  Write {fmt_bytes(t['write'], True)}")}
-            for key, (text, sub) in vals.items():
-                value, sub_lbl, line, color = mon_cards[key]
+            for key, (text, sub) in data["values"].items():
+                value, sub_lbl, line = mon_cards[key]
                 value.configure(text=text)
                 if sub_lbl is not None:
                     sub_lbl.configure(text=sub)
                 if line is not None:
-                    spark(line, [h[key] for h in hist], color, top=100 if key in ("cpu", "gpu") else None)
+                    spark(line, data["history"][key], top=100 if key in ("cpu", "gpu") else None)
             mon_tree.delete(*mon_tree.get_children())
-            rows = sorted(snap["rows"], key=lambda r: (r["pid"] not in owner, owner.get(r["pid"], ""), r["pid"]))
-            if not rows:
+            if not data["rows"]:
                 mon_tree.insert("", "end", tags=["idle"], values=("No Roblox windows open",) + ("",) * 10)
-            for i, r in enumerate(rows):
-                name = owner.get(r["pid"], "Not NeverIdle's")
-                state = "In game" if r["game"] else "Starting…"
-                tags = ["good" if r["game"] else "warn"] + (["alt"] if i % 2 else [])
-                if r["pid"] not in owner:
-                    tags[0] = "idle"
-                mon_tree.insert("", "end", tags=tags, values=(
-                    name, state, self.display_pid(r["pid"]), fmt_cpu(r["cpu"]), fmt_bytes(r["mem"]), fmt_bytes(r["commit"]),
-                    fmt_cpu(r["gpu"]), fmt_bytes(r["vram"]), fmt_bytes(r["read"], True),
-                    fmt_bytes(r["write"], True), fmt_dur(time.time() - r["started"])))
+            for i, (tag, values) in enumerate(data["rows"]):
+                mon_tree.insert("", "end", tags=[tag] + (["alt"] if i % 2 else []), values=values)
 
         def refresh():
             if not win.winfo_exists():
@@ -5347,19 +5361,17 @@ class App(tk.Tk):
         check_row(5, "Auto-Rejoin on Startup",
                   lambda: self.cfg["settings"].get("auto_start", False), self.flip_auto_start)
 
-        ttk.Label(body, text="Setup Wizard").grid(row=6, column=0, sticky="w", pady=(px(14), 0))
-        ttk.Button(body, text="Run Again", command=lambda: (close(), self.open_wizard())).grid(
-            row=6, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
-
+        ttk.Label(body, text="Close Settings").grid(row=6, column=0, sticky="w", pady=(px(14), 0))
         close_options = ttk.Frame(body)
-        close_options.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(px(16), 0))
-        ttk.Label(close_options, text="Close Settings").pack(anchor="w")
-        tk.Frame(close_options, bg=ROW_ALT, height=px(1)).pack(fill="x", pady=px(10))
+        close_options.grid(row=6, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
         to_tray = tk.BooleanVar(value=bool(self.cfg["settings"].get("close_to_tray")))
         for text, value in (("Minimize to Tray", True), ("Exit App", False)):
             ttk.Radiobutton(close_options, text=text, variable=to_tray, value=value,
-                            command=lambda: self.set_close_to_tray(to_tray.get())).pack(
-                                anchor="w", pady=(0 if value else px(10), 0))
+                            command=lambda: self.set_close_to_tray(to_tray.get())).pack(side="left", padx=(px(6), 0))
+
+        ttk.Label(body, text="Setup Wizard").grid(row=7, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Button(body, text="Run Again", command=lambda: (close(), self.open_wizard())).grid(
+            row=7, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
 
         ttk.Button(body, text="Done", command=close).grid(row=8, column=0, columnspan=2,
                                                           sticky="e", pady=(px(16), 0))
@@ -5767,9 +5779,15 @@ class App(tk.Tk):
         win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
 
     # -------------------------------------------------------------- pairing
+    def open_remote_page(self):
+        # Fragments stay in the browser, outside the HTTP request.
+        import webbrowser
+        relay = (self.cfg["web"].get("relay") or REMOTE_RELAY).rstrip("/")
+        webbrowser.open(relay + "/#pc=" + quote(socket.gethostname(), safe=""))
+
     def pair_device(self):
         """Settings → Remote → Pair Device: a QR code and an 8-character code (120 s) for
-        the Remote page; the phone that uses it shows up here to Approve or Deny."""
+        the Remote page; new devices start with view-only access."""
         if not self.ensure_remote():
             return
         old = getattr(self, "pair_win", None)
@@ -5787,14 +5805,13 @@ class App(tk.Tk):
         ttk.Label(body, text="Scan with your phone's camera", font=(FONT, 11)).pack()
         win.qr = tk.Label(body, bd=0, bg=BG)
         win.qr.pack(pady=(px(10), px(10)))
-        import webbrowser
         line = tk.Frame(body, bg=BG)
         line.pack()
         tk.Label(line, text="or open ", font=(FONT, 9), bg=BG, fg=FG_DIM).pack(side="left")
         link = tk.Label(line, text=relay.split("://")[-1], font=(FONT, 9, "underline"), bg=BG,
                         fg="#4ca0e8", cursor="hand2")
         link.pack(side="left")
-        link.bind("<Button-1>", lambda e: webbrowser.open(relay))
+        link.bind("<Button-1>", lambda e: self.open_remote_page())
         tk.Label(line, text=" and enter:", font=(FONT, 9), bg=BG, fg=FG_DIM).pack(side="left")
         win.code = tk.Label(body, font=(FONT, 26), bg=BG, fg=FG, cursor="hand2")
         win.code.pack(pady=(px(4), 0))
@@ -5813,12 +5830,6 @@ class App(tk.Tk):
         win.timer.pack()
         win.status = tk.Label(body, font=(FONT, 10), bg=BG, fg=FG, wraplength=px(380), justify="center")
         win.status.pack(pady=(px(14), 0))
-        win.check = tk.Label(body, font=(FONT, 24), bg=BG, fg="#6fd08c")
-        btns = ttk.Frame(body)
-        win.btns = btns
-        ttk.Button(btns, text="Deny", command=lambda: self.answer_pair(False)).pack(side="left", padx=(0, px(8)))
-        ttk.Button(btns, text="Approve", style="Accent.TButton",
-                   command=lambda: self.answer_pair(True)).pack(side="left")
         ttk.Label(body, text="Never show this code on a stream or to anyone. New devices start as View "
                              "only; change in Settings.", foreground=FG_DIM, font=(FONT, 8),
                   wraplength=px(380), justify="center").pack(side="bottom", pady=(px(14), 0))
@@ -5842,8 +5853,6 @@ class App(tk.Tk):
         win.code.configure(text=f"{code[:4]}-{code[4:]}")
         win.until = time.time() + PAIR_SECONDS
         win.status.configure(text="Waiting for your phone…", fg=FG)
-        win.check.pack_forget()
-        win.btns.pack_forget()
         try:
             import qrcode  # pip install qrcode (optional: without it there's just the code)
             from PIL import ImageTk
@@ -5861,13 +5870,14 @@ class App(tk.Tk):
             left = int(win.until - time.time())
             if self.web and self.web.pairing and self.web.pairing["stage"] != "open":
                 win.timer.configure(text="")
-                return  # a phone is pairing: the code is used up
+                if left > 0:
+                    win.after(1000, countdown)
+                    return
             if left <= 0:
                 if self.web:
                     self.web.close_pairing()
                 win.timer.configure(text="")
                 win.status.configure(text="The code ran out.", fg=FG_DIM)
-                win.btns.pack_forget()
                 ttk.Button(win.status.master, text="New Code",
                            command=lambda: (win.destroy(), self.pair_device())).pack(pady=(px(10), 0))
                 return
@@ -5883,45 +5893,25 @@ class App(tk.Tk):
         """Pairing news from the Remote thread (always handled on the Tk thread)."""
         win = getattr(self, "pair_win", None)
         if not (win and win.winfo_exists()):
-            if kind == "ask" and self.web:
-                self.web.answer_pairing(False)  # the window was closed: nobody can approve
             return
         if kind == "code":
             self.show_pair_code(args[0])
         elif kind == "joined":
             win.status.configure(text="A device entered the code. Making a secure link…", fg=FG)
-        elif kind == "ask":
-            name, check = args
-            win.status.configure(text=f"“{name}” wants to pair with this PC.\nApprove only if it shows "
-                                      "this check code:", fg=FG)
-            win.check.configure(text=f"{check[:3]} {check[3:]}")
-            win.check.pack(pady=(px(6), 0))
-            win.btns.pack(pady=(px(12), 0))
-            win.lift()
-            win.focus_force()
         elif kind == "failed":
             win.status.configure(text=args[0], fg="#ff6b6b")
-            win.check.pack_forget()
-            win.btns.pack_forget()
-
-    def answer_pair(self, ok):
-        win = getattr(self, "pair_win", None)
-        dev = self.web.answer_pairing(ok) if self.web else None
-        if dev:
-            self.write_log(f"Paired “{dev['name']}” with Remote (View only - Control is in "
-                           "⚙ Settings → Remote → Devices).", level="success")
-        elif ok:
-            self.write_log("Pairing didn't finish - make a new code and try again.", level="warning")
-        if win and win.winfo_exists():
-            win.destroy()
-        devs = getattr(self, "devices_win", None)
-        if devs and devs.winfo_exists():
-            devs.refresh()
+        elif kind == "verified" and self.web:
+            dev = self.web.finish_pairing(args[0])
+            if dev:
+                self.write_log(f"Paired “{dev['name']}” with Remote (View only).", level="success")
+                win.destroy()
+                devs = getattr(self, "devices_win", None)
+                if devs and devs.winfo_exists():
+                    devs.refresh()
 
     # -------------------------------------------------------------- devices
     def remote_devices(self):
         """Settings → Remote → Devices: every paired device, its role, and Revoke."""
-        import webbrowser
         old = getattr(self, "devices_win", None)
         if old and old.winfo_exists():
             old.lift()
@@ -5947,9 +5937,6 @@ class App(tk.Tk):
             refresh()
 
         def revoke(dev_id, name):
-            if not messagebox.askyesno(APP_TITLE, f"Remove “{name}”?\n\nIt stops working right away. "
-                                                  "To use it again, pair it again.", parent=win):
-                return
             with self.lock:
                 self.cfg["web"]["devices"] = [d for d in self.cfg["web"]["devices"] if d["id"] != dev_id]
             self.persist()
@@ -5986,8 +5973,7 @@ class App(tk.Tk):
                 name = tk.Label(cell, text=d["name"], font=(FONT, 10, "underline"), bg=BG,
                                 fg="#4ca0e8", cursor="hand2")
                 name.pack(anchor="w")
-                name.bind("<Button-1>", lambda e: webbrowser.open(
-                    (self.cfg["web"].get("relay") or REMOTE_RELAY).rstrip("/")))
+                name.bind("<Button-1>", lambda e: self.open_remote_page())
                 ttk.Label(cell, text=info, foreground=FG_DIM, font=(FONT, 8)).pack(anchor="w")
                 role = tk.StringVar(value=d["role"])
                 for col, (text, value) in enumerate((("View only", "view"), ("Control", "control")), start=1):
@@ -6088,13 +6074,9 @@ class App(tk.Tk):
         self.write_log("Closing the window will keep NeverIdle running in the tray." if on
                        else "Closing the window will quit NeverIdle.")
 
-    def quit_app(self, confirm=True):
+    def quit_app(self):
         """Quit completely: stop auto-rejoin, any 'Launch Selected' batch, the status
         watcher and Remote, then end the process. Roblox windows stay open."""
-        if self.engine and confirm:
-            if not messagebox.askyesno(APP_TITLE, "Stop watching and quit?\nRoblox windows stay open, "
-                                                  "but crashed ones won't rejoin.", parent=self):
-                return
         if self.engine:
             self.engine.stop_evt.set()
         if getattr(self, "oneshot_stop", None):
