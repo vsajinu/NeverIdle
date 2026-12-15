@@ -16,7 +16,7 @@ To download, click on [releases](https://github.com/vsajinu/NeverIdle/releases) 
 The setup wizard walks you through this on first launch.
 
 1. **Add ▾ → Log In With Browser** and log in. Or use **Add with cookie** and paste the account's `.ROBLOSECURITY` cookie.
-2. Pick the game: a place ID or game link, or a private server link. Then press **Save**.
+2. Pick **Public Server** (a place ID or game link) or **Private Server** (the private server link). Then press **Apply**.
 3. Press **Start** to keep every enabled account in game. Or select some accounts and press **Launch Selected** to launch just those.
 
 Drag accounts to reorder them. The top one launches first.
@@ -34,7 +34,7 @@ PC can read it. Older configs are encrypted automatically the first time 1.0.3 o
 - **Moving to a new PC or Windows user?** The encrypted cookies won't open there. Log those accounts in again (your original file is kept as `config.undecryptable.json`).
 - **Don't press "Log Out"** in a browser window this app opened. That signs the account out everywhere, including in this app.
 
-The app only talks to Roblox's own websites. Cookies are never sent anywhere else, and the phone view never shows them.
+The app only talks to Roblox's own websites. Cookies are never sent anywhere else, and Remote never shows them.
 
 ## Requirements
 
@@ -58,24 +58,23 @@ See [BUILDING.md](BUILDING.md).
 | Launch Selected | Launches only the accounts you pick, without turning on auto-rejoin | Select accounts, then press **Launch Selected** (**Select All** selects every account) |
 | Online Dots | Shows which accounts are **in game** (green) or **online** (blue), even when auto-rejoin is off | Always on |
 | Runtime and PID | Shows how long each account's Roblox window has been open and its process ID, even when auto-rejoin is off | Always on |
-| Game Names | Looks up each account's game and shows it with its server type, e.g. *Bee Swarm Simulator (Private Server)*, on the PC and in the phone view | Always on |
+| Game Names | Looks up each account's game and shows it with its server type, e.g. *Bee Swarm Simulator (Private Server)*, on the PC and in Remote | Always on |
 | Add Accounts | Add an account by logging in normally or by pasting its cookie | **Add ▾ → Log In With Browser**, or **Add With Cookie** |
 | Browser | Opens Chrome already logged in as the account, with its own profile per account | Select an account, then press **Browser** |
-| Per-Account Game | Each account can have its own public game or private server, and can launch maximized | Select an account, then press **Edit** |
+| Per-Account Game | Each account can have its own public server or private server, and can launch maximized | Select an account, then press **Edit** |
+| FPS Cap | Caps an account's Roblox window at 5, 10, 15, 20 or 30 FPS to save CPU and GPU. Works on windows that are already open, and the window you're using always runs at full speed | Select an account, press **Edit**, then use the **FPS Cap** arrows |
 | Kill | Closes the selected accounts' Roblox windows. With every account selected it reads **Kill All** and closes every Roblox window | Select accounts, then press **Kill** |
-| Hide Usernames | Hides account names for screen sharing | Tick **Hide Usernames** |
-| Activity Log | Every event with its level (SUCCESS, INFO, WARNING, ERROR, RETRY). Search, filter by account, show errors only, export a sanitized copy (usernames and private details removed) or clear it | The **Activity** panel at the bottom |
+| Hide Username/PID | Hides account names and process IDs for screen sharing | Tick **Hide Username/PID** |
+| Activity Log | Every event with its level (SUCCESS, INFO, WARNING, ERROR, RETRY). Search, filter by account or clear it | The **Activity** panel under the accounts |
 | Tray Cleanup | Closes Roblox's leftover background tray processes, but never the one Roblox still needs | Automatic |
-| Statistics | Session uptime, playtime today, successful and failed rejoins, connection uptime, longest session and average recovery time, overall and per account. Kept for 30 days | The **chart button**, bottom right |
-| Phone View | See statuses and the log on your phone through a private link. Works on the same Wi-Fi, or anywhere with [Tailscale](https://tailscale.com/); never reachable from the open internet. Controlling the app (start, stop, rejoin, enable or close accounts) is a separate opt-in. **New Link** makes old links stop working. The Wi-Fi link isn't encrypted, so on public Wi-Fi use the Tailscale link | **⚙ Settings → Phone View** (off by default) and **Allow Control From Phone** |
-| Start With Windows | Opens NeverIdle when you sign in, and can start rejoining on its own, so it runs unattended after a restart | **⚙ Settings → Start With Windows** and **Start Rejoining When NeverIdle Opens** |
-| Setup Wizard | Walks you through adding accounts and picking startup options on first launch | Run it again from **⚙ Settings** |
+| Information | **Statistics**: session uptime, playtime today, successful and failed rejoins, connection uptime, longest session and average recovery time, overall and per account (kept for 30 days). **Monitor**: live CPU, memory, GPU and disk use of every Roblox window | The **chart button**, bottom right |
+| Remote | Watch and control NeverIdle from your phone or another computer, from anywhere, through [neveridle-remote.onrender.com](https://neveridle-remote.onrender.com). Pair a device with a one-time code or QR code; everything is end-to-end encrypted. New devices start as View only; give one Control in Settings | **Settings → Remote → Pair Device**, and **Devices** to manage them |
+| Discord | Shows what you're running on your Discord profile (game, how many accounts, how long) with a **Get NeverIdle** button, and can post alerts to a channel through a webhook (disconnects, crashes, freezes, failed rejoins) with an optional ping | The **Discord button**, bottom right |
+| Start With Windows | Opens NeverIdle when you sign in, and can start rejoining on its own, so it runs unattended after a restart | **Settings → Start With Windows** and **Auto-Rejoin on Startup** |
+| Close Settings | Choose whether the close button minimizes NeverIdle to the tray or exits it | **Settings → Close Settings** |
+| Setup Wizard | Walks you through adding accounts and picking startup options on first launch | Run it again from **Settings** |
 | Update Notifications | An **Update** button appears when a new version is released | Bottom right of the app |
 
-## Preview (Version 1.1.1)
+## Preview (Version 1.2.0)
 
-![The app with 8 accounts (usernames hidden)](docs/screenshot-1.1.png)
-
-## Preview (Version 1)
-
-![The app with 8 accounts (usernames hidden)](docs/screenshot.png)
+![The app with 8 accounts (usernames hidden)](docs/screenshot-1.2.png)
