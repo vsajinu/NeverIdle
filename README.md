@@ -27,14 +27,6 @@ PC can read it. Older configs are encrypted automatically the first time 1.0.3 o
 
 The app only talks to Roblox's own websites. Cookies are never sent anywhere else, and Remote never shows them.
 
-## Building the installer
-
-See [BUILDING.md](BUILDING.md).
-
-## License
-
-[MIT](LICENSE)
-
 ## Features
 
 | Feature | Description | How to |
@@ -64,3 +56,11 @@ See [BUILDING.md](BUILDING.md).
 ## Preview (Version 1.2)
 
 ![The app with 8 accounts (usernames hidden)](docs/screenshot-1.2.png)
+
+## Building the installer
+
+See [BUILDING.md](BUILDING.md).
+
+## License
+
+[MIT](LICENSE)
