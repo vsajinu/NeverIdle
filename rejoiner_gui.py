@@ -2216,7 +2216,7 @@ class WebView:
             accounts.append({
                 "id": a["id"], "name": app.shown_name(a["name"]), "enabled": a["enabled"],
                 "game": app.game_server_label(a), "tag": status_tag(status),
-                "runtime": app.runtime_text(a["id"]), "pid": app.shown_pid(a["id"]) or None,
+                "runtime": app.runtime_text(a["id"]), "pid": app.display_pid(app.shown_pid(a["id"])) or None,
                 "presence": app.presence.get(a["id"], "offline")})
         summary, per_account = app.stats_summary()
         entries = list(app.activity.entries)
@@ -2226,7 +2226,7 @@ class WebView:
         logs = [{"id": e["id"], "t": e["t"], "day": time.strftime("%A %d %B", time.localtime(e["t"])),
                  "time": time.strftime("%H:%M:%S", time.localtime(e["t"])), "lv": e["lv"],
                  "label": LOG_LEVELS.get(e["lv"], LOG_LEVELS["info"])[0],
-                 "name": app.shown_name(e["n"]) or "", "m": e["m"]} for e in new]
+                 "name": app.shown_name(e["n"]) or "", "m": app.display_message(e["m"])} for e in new]
         return {"boot": BOOT, "reset": fresh, "running": app.engine is not None,
                 "control": control, "cleared": app.activity.cleared,
                 "bar": app.bar.cget("text"), "accounts": accounts,
@@ -3875,7 +3875,7 @@ class App(tk.Tk):
 
     def build_side_panel(self, parent):
         """Every control, in a panel right of the accounts list: Start / Stop and Kill on
-        top, then the account buttons, then Hide Usernames."""
+        top, then the account buttons, then Hide Username/PID."""
         side = tk.Frame(parent, bg=BG)
         side.pack(side="right", fill="y", padx=(px(12), 0))
         side.columnconfigure(0, weight=1, uniform="side")
@@ -3909,7 +3909,7 @@ class App(tk.Tk):
         place(ttk.Button(side, text="Launch Selected", command=self.rejoin_selected), 6, 0, span=2)
 
         self.hide_names = tk.BooleanVar(value=self.cfg["hide_usernames"])
-        hide = tk.Label(side, text="  Hide Usernames", font=(FONT, 9), bg=BG, fg=FG, compound="left",
+        hide = tk.Label(side, text="  Hide Username/PID", font=(FONT, 9), bg=BG, fg=FG, compound="left",
                         image=self.box_on if self.hide_names.get() else self.box_off, cursor="hand2")
         hide.grid(row=7, column=0, columnspan=2, sticky="w", pady=(px(8), 0))
 
@@ -4089,7 +4089,7 @@ class App(tk.Tk):
                     self.win_pid[acc_id] = pid
                     self.update_runtime(acc_id)
                     if self.tree.exists(acc_id):
-                        self.tree.set(acc_id, "pid", self.shown_pid(acc_id) or "")
+                        self.tree.set(acc_id, "pid", self.display_pid(self.shown_pid(acc_id)))
                 elif ev[0] == "tray":
                     if ev[1] == "show":
                         self.show_from_tray()
@@ -4117,6 +4117,14 @@ class App(tk.Tk):
             if a["name"] == name:
                 return f"Account {i + 1}"
         return "Account"
+
+    def display_pid(self, pid):
+        return "" if self.cfg.get("hide_usernames") else (pid or "")
+
+    def display_message(self, message):
+        if self.cfg.get("hide_usernames"):
+            return re.sub(r"\bPID \d+\b", "PID hidden", message)
+        return message
 
     def toggle_hide_names(self):
         with self.lock:
@@ -4234,7 +4242,7 @@ class App(tk.Tk):
         if self.log_account is not None and e["n"] != self.log_account:
             return False
         if self.log_query:
-            hay = f'{e["m"]} {e["n"]} {self.shown_name(e["n"]) or ""} {LOG_LEVELS[e["lv"]][0]}'.lower()
+            hay = f'{self.display_message(e["m"])} {e["n"]} {self.shown_name(e["n"]) or ""} {LOG_LEVELS[e["lv"]][0]}'.lower()
             if self.log_query not in hay:
                 return False
         return True
@@ -4267,7 +4275,7 @@ class App(tk.Tk):
         if name:
             box.insert("end", name + "  ", ("name", "line"))
         tags = ("msg_error" if lv == "error" else "msg", "line")
-        parts = e["m"].split("⚙")
+        parts = self.display_message(e["m"]).split("⚙")
         for i, part in enumerate(parts):
             if i:  # the same drawn gear as the settings button, not the font's ⚙
                 gear = self.log_gear_image()
@@ -4357,14 +4365,14 @@ class App(tk.Tk):
     def entry_text(self, e):
         name = self.shown_name(e["n"])
         stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e["t"]))
-        return f'{stamp}  {LOG_LEVELS[e["lv"]][0]:<8} {name + "  " if name else ""}{e["m"]}'
+        return f'{stamp}  {LOG_LEVELS[e["lv"]][0]:<8} {name + "  " if name else ""}{self.display_message(e["m"])}'
 
     def copy_log_line(self, event, whole=True):
         line, e = self.log_entry_at(event)
         if e is None:
             return
         self.clipboard_clear()
-        self.clipboard_append(self.entry_text(e) if whole else e["m"])
+        self.clipboard_append(self.entry_text(e) if whole else self.display_message(e["m"]))
         box = self.log_box
         box.tag_remove("sel", "1.0", "end")
         box.tag_add("flash", f"{line}.0", f"{line}.end")
@@ -4520,7 +4528,7 @@ class App(tk.Tk):
         status = self.row_status(a)
         return ("✓" if a["enabled"] else "", self.shown_name(a["name"]), self.game_server_label(a), self.server_label(a),
                 f"{self.STATUS_ICON[status_tag(status)]}  {status}",
-                self.runtime_text(a["id"]), self.shown_pid(a["id"]) or "")
+                self.runtime_text(a["id"]), self.display_pid(self.shown_pid(a["id"])))
 
     def shown_pid(self, acc_id):
         """This account's Roblox window: the one auto-rejoin launched, else whatever window
@@ -5160,7 +5168,7 @@ class App(tk.Tk):
                 if r["pid"] not in owner:
                     tags[0] = "idle"
                 mon_tree.insert("", "end", tags=tags, values=(
-                    name, state, r["pid"], fmt_cpu(r["cpu"]), fmt_bytes(r["mem"]), fmt_bytes(r["commit"]),
+                    name, state, self.display_pid(r["pid"]), fmt_cpu(r["cpu"]), fmt_bytes(r["mem"]), fmt_bytes(r["commit"]),
                     fmt_cpu(r["gpu"]), fmt_bytes(r["vram"]), fmt_bytes(r["read"], True),
                     fmt_bytes(r["write"], True), fmt_dur(time.time() - r["started"])))
 
