@@ -80,6 +80,7 @@ DEFAULT_SETTINGS = {
     "join_timeout_sec": 150,  # launched but never got into a game -> rejoin
     "auto_start": False,      # press Start by itself when the app opens
     "roblox_version": "newest",  # or "previous": the version before the newest
+    "close_to_tray": False,   # the X button hides the window in the tray instead of quitting
 }
 # The client logs "setStage: (stage:X)". UGCGame = in a game; LuaApp = sitting in the
 # Roblox app (home page / For you / Charts) instead of a game.
@@ -379,6 +380,11 @@ def already_running():
     _app_mutex = k.CreateMutexW(None, False, "NeverIdle.SingleInstance")  # the installer checks it too
     if k.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
         return False
+    tray = ctypes.windll.user32.FindWindowW(TRAY_CLASS, None)
+    if tray:  # the running app restores itself (also from the tray)
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)  # ASFW_ANY: let it come to the front
+        ctypes.windll.user32.PostMessageW(ctypes.c_void_p(tray), TrayIcon.WM_RESTORE, 0, 0)
+        return True
     hwnd = ctypes.windll.user32.FindWindowW(None, APP_TITLE)
     if hwnd:
         ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
@@ -487,25 +493,6 @@ def log_level(text):
                             "ready", "launched", "added", "logged in", "internet is back", "is on")):
         return "success"
     return "info"
-
-
-_SANITIZE = [
-    (re.compile(r"_\|WARNING:-DO-NOT-SHARE-THIS[^\s]*"), "[cookie removed]"),
-    (re.compile(r"(?i)\b(privateServerLinkCode|linkCode|code|key)=[\w-]+"), r"\1=[removed]"),
-    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+"), r"C:\\Users\\[user]"),
-    (re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"), "[ip]"),
-    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"), "[email]"),
-]
-
-
-def sanitize(text, names):
-    """For exported logs: usernames -> Account01.., and no cookies, links, paths, IPs."""
-    for real, alias in sorted(names.items(), key=lambda kv: -len(kv[0])):
-        if real:
-            text = re.sub(re.escape(real), alias, text, flags=re.IGNORECASE)
-    for pat, repl in _SANITIZE:
-        text = pat.sub(repl, text)
-    return text
 
 
 class ActivityLog:
@@ -1448,6 +1435,180 @@ def _remove_tray_icons(pid):
             nid = _NOTIFYICONDATA(cbSize=ctypes.sizeof(_NOTIFYICONDATA), hWnd=hwnd, uID=icon_id)
             if notify(2, ctypes.byref(nid)):  # 2 = NIM_DELETE
                 break
+
+
+TRAY_CLASS = "NeverIdle.Tray"  # a second launch finds the running app's tray window by this
+
+
+class TrayIcon(threading.Thread):
+    """NeverIdle's own icon in the system tray, shown while the window is hidden there.
+    Runs its own Win32 message loop; clicks reach the app through on_event("show"/"quit")."""
+    WM_TRAY = 0x0400 + 20       # WM_USER + 20: the icon's mouse messages
+    WM_SHOW_ICON = 0x8000 + 1   # WM_APP + n: requests from other threads / processes
+    WM_HIDE_ICON = 0x8000 + 2
+    WM_RESTORE = 0x8000 + 3     # sent by a second launch of NeverIdle
+
+    def __init__(self, on_event):
+        super().__init__(daemon=True)
+        self.on_event = on_event
+        self.hwnd = None
+        self.shown = False
+        self.ready = threading.Event()
+
+    def show(self):
+        self._post(self.WM_SHOW_ICON)
+
+    def hide(self):
+        self._post(self.WM_HIDE_ICON)
+
+    def _post(self, msg):
+        self.ready.wait(2)
+        if self.hwnd:
+            self.u32.PostMessageW(self.hwnd, msg, 0, 0)
+
+    def run(self):
+        try:
+            self._run()
+        finally:
+            self.ready.set()
+
+    def _run(self):
+        wt = _wt
+        u32 = self.u32 = ctypes.WinDLL("user32")  # own instance: its argtypes stay local
+        s32 = ctypes.WinDLL("shell32")
+        LRESULT = ctypes.c_ssize_t
+        WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+        class WNDCLASSW(ctypes.Structure):
+            _fields_ = [("style", wt.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                        ("cbWndExtra", ctypes.c_int), ("hInstance", wt.HINSTANCE), ("hIcon", wt.HICON),
+                        ("hCursor", wt.HANDLE), ("hbrBackground", wt.HBRUSH),
+                        ("lpszMenuName", wt.LPCWSTR), ("lpszClassName", wt.LPCWSTR)]
+
+        u32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        u32.DefWindowProcW.restype = LRESULT
+        u32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU,
+                                        wt.HINSTANCE, wt.LPVOID]
+        u32.CreateWindowExW.restype = wt.HWND
+        u32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        u32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
+        u32.LoadImageW.restype = wt.HANDLE
+        u32.LoadIconW.argtypes = [wt.HINSTANCE, wt.LPVOID]
+        u32.LoadIconW.restype = wt.HICON
+        u32.CreatePopupMenu.restype = wt.HMENU
+        u32.AppendMenuW.argtypes = [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]
+        u32.TrackPopupMenu.argtypes = [wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                       wt.HWND, wt.LPVOID]
+        u32.DestroyMenu.argtypes = [wt.HMENU]
+        u32.SetForegroundWindow.argtypes = [wt.HWND]
+        u32.RegisterWindowMessageW.argtypes = [wt.LPCWSTR]
+        u32.RegisterWindowMessageW.restype = wt.UINT
+        u32.GetMessageW.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT]
+        u32.TranslateMessage.argtypes = [ctypes.POINTER(wt.MSG)]
+        u32.DispatchMessageW.argtypes = [ctypes.POINTER(wt.MSG)]
+        s32.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.POINTER(_NOTIFYICONDATA)]
+        s32.ExtractIconExW.argtypes = [wt.LPCWSTR, ctypes.c_int, ctypes.POINTER(wt.HICON),
+                                       ctypes.POINTER(wt.HICON), wt.UINT]
+        hinst = ctypes.windll.kernel32.GetModuleHandleW(None)
+
+        size = u32.GetSystemMetrics(49)  # SM_CXSMICON
+        hicon = None
+        if APP_ICON.exists():
+            hicon = u32.LoadImageW(None, str(APP_ICON), 1, size, size, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+        if not hicon and FROZEN:
+            small = wt.HICON()
+            if s32.ExtractIconExW(sys.executable, 0, None, ctypes.byref(small), 1):
+                hicon = small.value
+        if not hicon:
+            hicon = u32.LoadIconW(None, ctypes.c_void_p(32512))  # IDI_APPLICATION
+        taskbar_created = u32.RegisterWindowMessageW("TaskbarCreated")  # Explorer restarted
+
+        def nid(flags=0):
+            d = _NOTIFYICONDATA(cbSize=ctypes.sizeof(_NOTIFYICONDATA), hWnd=self.hwnd, uID=1)
+            d.uFlags = flags
+            if flags:
+                d.uCallbackMessage = self.WM_TRAY
+                d.hIcon = hicon
+                d.szTip = APP_TITLE
+            return d
+
+        def add():
+            s32.Shell_NotifyIconW(0, ctypes.byref(nid(0x1 | 0x2 | 0x4)))  # NIM_ADD: message|icon|tip
+
+        def remove():
+            s32.Shell_NotifyIconW(2, ctypes.byref(nid()))  # NIM_DELETE
+
+        def menu():
+            m = u32.CreatePopupMenu()
+            u32.AppendMenuW(m, 0, 1, f"Open {APP_TITLE}")
+            u32.AppendMenuW(m, 0x800, 0, None)  # separator
+            u32.AppendMenuW(m, 0, 2, "Quit")
+            pt = wt.POINT()
+            u32.GetCursorPos(ctypes.byref(pt))
+            u32.SetForegroundWindow(self.hwnd)  # else the menu won't close on an outside click
+            cmd = u32.TrackPopupMenu(m, 0x100 | 0x2 | 0x20, pt.x, pt.y, 0, self.hwnd, None)
+            u32.PostMessageW(self.hwnd, 0, 0, 0)  # WM_NULL
+            u32.DestroyMenu(m)
+            if cmd == 1:
+                self.on_event("show")
+            elif cmd == 2:
+                self.on_event("quit")
+
+        def proc(hwnd, msg, wparam, lparam):
+            try:
+                if msg == self.WM_TRAY:
+                    ev = lparam & 0xFFFF
+                    if ev in (0x202, 0x203):  # left button up / double click
+                        self.on_event("show")
+                    elif ev in (0x205, 0x7B):  # right button up / context menu
+                        menu()
+                    return 0
+                if msg == self.WM_SHOW_ICON:
+                    if not self.shown:
+                        add()
+                        self.shown = True
+                    return 0
+                if msg == self.WM_HIDE_ICON:
+                    if self.shown:
+                        remove()
+                        self.shown = False
+                    return 0
+                if msg == self.WM_RESTORE:
+                    self.on_event("show")
+                    return 0
+                if msg == taskbar_created and self.shown:
+                    add()
+                    return 0
+                if msg == 0x0002:  # WM_DESTROY
+                    if self.shown:
+                        remove()
+                    u32.PostQuitMessage(0)
+                    return 0
+            except Exception:
+                pass
+            return u32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        self._proc = WNDPROC(proc)  # kept alive for as long as the window exists
+        wc = WNDCLASSW(lpfnWndProc=self._proc, hInstance=hinst, lpszClassName=TRAY_CLASS)
+        u32.RegisterClassW(ctypes.byref(wc))
+        # a normal (never shown) window, not message-only: those miss "TaskbarCreated"
+        self.hwnd = u32.CreateWindowExW(0, TRAY_CLASS, f"{APP_TITLE} Tray", 0, 0, 0, 0, 0,
+                                        None, None, hinst, None)
+        self.ready.set()
+        if not self.hwnd:
+            return
+        msg = wt.MSG()
+        while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            u32.TranslateMessage(ctypes.byref(msg))
+            u32.DispatchMessageW(ctypes.byref(msg))
+
+    def remove_now(self):
+        """Take the icon away before the process ends (no ghost icon left behind)."""
+        if self.hwnd and self.shown:
+            d = _NOTIFYICONDATA(cbSize=ctypes.sizeof(_NOTIFYICONDATA), hWnd=self.hwnd, uID=1)
+            ctypes.windll.shell32.Shell_NotifyIconW(2, ctypes.byref(d))
+            self.shown = False
 
 
 def clear_roblox_tray(min_age=15):
@@ -3063,28 +3224,31 @@ class GameFrame(ttk.Frame):
         ttk.Label(self, text="Where this account joins every time it launches.", foreground=FG_DIM,
                   font=(FONT, 8)).grid(row=1, column=0, columnspan=2, sticky="w")
 
-        ttk.Label(self, text="Place ID or Game Link", foreground=FG_DIM).grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=(px(10), px(2)))
+        # only one box shows: the game for Public Game, the server link for Private Server
+        self.place_lbl = ttk.Label(self, text="Place ID or Game Link", foreground=FG_DIM)
+        self.place_lbl.grid(row=2, column=0, columnspan=2, sticky="w", pady=(px(10), px(2)))
         self.place = ttk.Entry(self, width=64)
         self.place.grid(row=3, column=0, columnspan=2, sticky="ew", ipady=px(2))
         if place_id:
             self.place.insert(0, str(place_id))
 
-        self.priv_lbl = ttk.Label(self, text="Private Server Link (or link code)", foreground=FG_DIM)
+        self.priv_lbl = ttk.Label(self, text="Private Server Link", foreground=FG_DIM)
         self.priv_lbl.grid(row=4, column=0, columnspan=2, sticky="w", pady=(px(10), px(2)))
         self.priv = ttk.Entry(self, width=64)
         self.priv.grid(row=5, column=0, columnspan=2, sticky="ew", ipady=px(2))
         if link_code:
             self.priv.insert(0, link_code)
-        self.hint = ttk.Label(self, foreground=FG_DIM, font=(FONT, 8),
-                              text="Paste the whole private server link. The place ID fills in from it.")
+        self.hint = ttk.Label(self, foreground=FG_DIM, font=(FONT, 8))
         self.hint.grid(row=6, column=0, columnspan=2, sticky="w", pady=(px(2), px(0)))
         self._sync()
 
     def _sync(self):
         private = self.mode.get() == "private"
-        self.priv.configure(state="normal" if private else "disabled")
-        self.hint.configure(text=("Paste the whole private server link. The place ID fills in from it."
+        for w in (self.place_lbl, self.place):
+            w.grid_remove() if private else w.grid()
+        for w in (self.priv_lbl, self.priv):
+            w.grid() if private else w.grid_remove()
+        self.hint.configure(text=("Paste the whole private server link. The game fills in from it."
                                   if private else "e.g. 2753915549 or https://www.roblox.com/games/2753915549/..."))
 
     def resolve(self, cookie=None):
@@ -3105,7 +3269,8 @@ class GameFrame(ttk.Frame):
             link_place, code = resolve_share_link(cookie, share)
         place = link_place or place
         if not place:
-            raise ValueError("Couldn't get the place ID from that. Type it in the Place ID box too.")
+            raise ValueError("Couldn't tell which game that server is for. Paste the whole private "
+                             "server link, not just its code.")
         if not code:
             raise ValueError("Couldn't find the private server code in that link.")
         return place, code
@@ -3427,6 +3592,10 @@ class App(tk.Tk):
         self.after(15000, self.tick_runtimes)
         self.after(5000, self.tick_stats)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.in_tray = False
+        self.tray_hint_shown = False
+        self.tray = TrayIcon(lambda what: self.post("tray", what))
+        self.tray.start()
         self.start_web()
         self.watcher = PresenceWatcher(self)
         self.watcher.start()
@@ -3443,8 +3612,6 @@ class App(tk.Tk):
         if not grab_singleton_mutex():
             self.write_log("WARNING: Roblox was already open when this app started. Close every Roblox "
                            "window and reopen this app, or Roblox will only allow one window.")
-        else:
-            self.write_log("Ready. Add your accounts, then press start.")
 
         self.wizard = None
         if not self.cfg.get("onboarded"):
@@ -3820,6 +3987,11 @@ class App(tk.Tk):
                     self.update_runtime(acc_id)
                     if self.tree.exists(acc_id):
                         self.tree.set(acc_id, "pid", self.shown_pid(acc_id) or "")
+                elif ev[0] == "tray":
+                    if ev[1] == "show":
+                        self.show_from_tray()
+                    else:  # Quit from the tray menu: asked for outright, so no "are you sure"
+                        self.after(0, lambda: self.quit_app(confirm=False))
                 elif ev[0] == "presence":
                     _, acc_id, state = ev
                     self.presence[acc_id] = state
@@ -3903,8 +4075,6 @@ class App(tk.Tk):
         self.log_acc_btn = ttk.Button(tools, text="All Accounts  ▾", command=self.pick_log_account,
                                       style="Card.TButton")
         ttk.Button(tools, text="Clear", command=self.clear_logs, style="Card.TButton").pack(side="right")
-        ttk.Button(tools, text="Export", command=self.export_logs, style="Card.TButton").pack(
-            side="right", padx=(0, px(8)))
         self.log_acc_btn.pack(side="right", padx=(0, px(8)))
         sw.pack(side="right", padx=(0, px(8)))
 
@@ -4122,47 +4292,6 @@ class App(tk.Tk):
         self.activity.clear()
         self.render_log()
         self.write_log("Activity log cleared" + (f" from {source}." if source else "."))
-
-    def export_logs(self):
-        """Save what the log shows now (filters apply) with usernames, links, IDs and
-        paths scrubbed, so it's safe to share."""
-        shown = [e for e in self.log_view if e is not None]
-        if not shown:
-            messagebox.showinfo(APP_TITLE, "There's nothing in the log to export.", parent=self)
-            return
-        names = {a["name"]: f"Account{i + 1:02d}" for i, a in enumerate(self.snapshot_accounts())}
-        for e in shown:  # accounts removed since: still hidden
-            if e["n"] and e["n"] not in names:
-                names[e["n"]] = f"Account{len(names) + 1:02d}"
-        filters = []
-        if self.log_account is not None:
-            filters.append("account " + (names.get(self.log_account) or "app messages"))
-        if self.log_query:
-            filters.append(f'search "{sanitize(self.log_query, names)}"')
-        lines = [f"{APP_TITLE} - activity log (sanitized)",
-                 f"Exported {time.strftime('%Y-%m-%d %H:%M:%S')}  ·  {len(shown)} events"
-                 + (f"  ·  filtered: {', '.join(filters)}" if filters else ""),
-                 "Usernames are replaced with Account01, Account02...; cookies, links, "
-                 "IPs and file paths are removed.", ""]
-        for e in shown:
-            stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e["t"]))
-            who = names.get(e["n"], "") if e["n"] else ""
-            lines.append(f'{stamp}  {LOG_LEVELS[e["lv"]][0]:<8} {who + "  " if who else ""}'
-                         f'{sanitize(e["m"], names)}')
-        folder = Path.home() / "Downloads"
-        if not folder.is_dir():
-            folder = Path.home() / "Desktop"
-        path = folder / f"neveridle-activity-{time.strftime('%Y%m%d-%H%M%S')}.txt"
-        try:
-            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        except OSError as e:
-            messagebox.showerror(APP_TITLE, f"Couldn't save the log:\n{e}", parent=self)
-            return
-        if messagebox.askyesno(APP_TITLE, f"Saved {len(shown)} events to:\n{path}\n\n"
-                                          "Usernames and private details were removed.\n"
-                                          "Open the folder?", parent=self):
-            import subprocess
-            subprocess.Popen(["explorer", "/select,", str(path)])
 
     def game_label(self, a):
         if not a.get("place_id"):
@@ -5146,6 +5275,16 @@ class App(tk.Tk):
         ttk.Label(body, text="Previous runs the version before the newest, for every account.",
                   foreground=FG_DIM, font=(FONT, 8)).grid(row=5, column=0, columnspan=2, sticky="w")
 
+        ttk.Label(body, text="Close Button").grid(row=6, column=0, sticky="w", pady=(px(8), 0))
+        to_tray = tk.BooleanVar(value=bool(self.cfg["settings"].get("close_to_tray")))
+        pick = ttk.Frame(body)
+        pick.grid(row=6, column=1, sticky="e", padx=(px(16), 0), pady=(px(8), 0))
+        for text, value in (("Tray", True), ("Quit", False)):
+            ttk.Radiobutton(pick, text=text, variable=to_tray, value=value,
+                            command=lambda: self.set_close_to_tray(to_tray.get())).pack(side="left", padx=(px(6), 0))
+        ttk.Label(body, text="Tray keeps NeverIdle running behind its tray icon; Quit closes it fully.",
+                  foreground=FG_DIM, font=(FONT, 8)).grid(row=7, column=0, columnspan=2, sticky="w")
+
         def close():
             self.save_interval()
             self.save_delay()
@@ -5564,9 +5703,6 @@ class App(tk.Tk):
             self.write_log("Remote needs the cryptography package: pip install cryptography", level="error")
             return
         self.web.start()
-        n = len(w["devices"])
-        self.write_log(f"Remote is on ({n} paired device{'s' if n != 1 else ''})." if n else
-                       "Remote is on - pair your phone in ⚙ Settings → Remote → Pair Device.")
 
     def remote_parent(self):
         return self.settings_win if self.settings_win and self.settings_win.winfo_exists() else self
@@ -5877,9 +6013,50 @@ class App(tk.Tk):
             save_config(self.cfg)
 
     def on_close(self):
+        """The window's X: hide in the tray or quit, as set in Settings."""
+        if self.cfg["settings"].get("close_to_tray"):
+            self.hide_to_tray()
+        else:
+            self.quit_app()
+
+    def hide_to_tray(self, quiet=False):
+        """Hide the window; NeverIdle keeps running behind its tray icon."""
+        try:
+            self.save_window_geometry()
+        except Exception:
+            pass
+        self.tray.show()
+        self.withdraw()
+        self.in_tray = True
+        if not quiet and not self.tray_hint_shown:
+            self.tray_hint_shown = True
+            self.write_log(f"{APP_TITLE} is still running in the system tray. Click its icon to open it, "
+                           f"or right-click it to quit.")
+
+    def show_from_tray(self):
+        """Bring the window back (tray click, or NeverIdle opened again)."""
+        if self.in_tray:
+            self.in_tray = False
+            self.deiconify()
+            if self.cfg["window"].get("zoomed"):
+                self.state("zoomed")
+            self.tray.hide()
+        elif self.state() == "iconic":
+            self.deiconify()
+        self.lift()
+        self.focus_force()
+
+    def set_close_to_tray(self, on):
+        with self.lock:
+            self.cfg["settings"]["close_to_tray"] = on
+        self.persist()
+        self.write_log("Closing the window will keep NeverIdle running in the tray." if on
+                       else "Closing the window will quit NeverIdle.")
+
+    def quit_app(self, confirm=True):
         """Quit completely: stop auto-rejoin, any 'Launch Selected' batch, the status
         watcher and Remote, then end the process. Roblox windows stay open."""
-        if self.engine:
+        if self.engine and confirm:
             if not messagebox.askyesno(APP_TITLE, "Stop watching and quit?\nRoblox windows stay open, "
                                                   "but crashed ones won't rejoin.", parent=self):
                 return
@@ -5898,8 +6075,13 @@ class App(tk.Tk):
             self.stat_store.save()
         except Exception:
             pass
+        if not self.in_tray:  # hidden: its spot was saved when it went to the tray
+            try:
+                self.save_window_geometry()
+            except Exception:
+                pass
         try:
-            self.save_window_geometry()
+            self.tray.remove_now()
         except Exception:
             pass
         try:
@@ -5939,6 +6121,9 @@ if __name__ == "__main__":
         pass  # worst case it starts fresh; the old files are still where they were
     app = App()
     if "--minimized" in sys.argv:  # started with Windows
-        app.iconify()
+        if app.cfg["settings"].get("close_to_tray"):
+            app.hide_to_tray(quiet=True)
+        else:
+            app.iconify()
     app.mainloop()
     shutdown(app.lock)  # the window is gone however it was closed: end every thread with it
