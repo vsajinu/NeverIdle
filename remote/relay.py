@@ -266,7 +266,7 @@ PAGE = r"""<!DOCTYPE html>
 <link rel="apple-touch-icon" href="__ICON_URL__">
 <style>
   /* same colors and flat square look as the desktop app */
-  :root { --bg:#292929; --card:var(--bg); --field:#3a3a3a; --row:var(--bg); --edge:#828790; --border:#0d0d0d;
+  :root { --bg:#292929; --card:#1e1f28; --field:#3a3a3a; --row:var(--card); --edge:#828790; --border:#0d0d0d;
           --hover:#3a3a3a; --fg:#ffffff; --dim:#a0a0a0; --faint:#8a8a8a; --good:#34d399; --warn:#fbbf24;
           --bad:#ff6b6b; --red:#f87171; --cyan:#22d3ee; --blue:#60a5fa; --accent:#4ca0e8; --select:#4a4a4a; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -340,7 +340,7 @@ PAGE = r"""<!DOCTYPE html>
   .stat svg { display:block; width:100%; height:30px; margin-top:5px; border-bottom:1px solid var(--border); }
   .report { display:flex; flex-direction:column; gap:12px; }
   .report > * { flex:none; }
-  .data { overflow-x:auto; border:1px solid var(--edge); }
+  .data { background:var(--card); overflow-x:auto; border:1px solid var(--edge); }
   table { width:100%; border-collapse:collapse; text-align:center; white-space:nowrap; }
   th, td { padding:7px 9px; }
   th:first-child, td:first-child { text-align:left; }
