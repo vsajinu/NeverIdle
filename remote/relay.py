@@ -355,55 +355,81 @@ PAGE = r"""<!DOCTYPE html>
            opacity:0; transition:opacity .2s; pointer-events:none; }
   /* pairing screen: covers the dashboard until this browser is paired with a PC */
   #pair { position:fixed; inset:0; z-index:5; background:var(--bg); overflow-y:auto; display:none;
-          padding:calc(20px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom)); }
-  body.pairing #pair { display:block; }
-  .pbox { max-width:440px; margin:0 auto; }
-  .brand { display:flex; align-items:center; justify-content:center; gap:10px; margin-bottom:34px; }
-  .brand img { width:34px; height:34px; border-radius:7px; }
-  .brand b { display:block; font-size:15px; } .brand span { display:block; color:var(--dim); font-size:13px; }
-  .pbox h2 { font-size:30px; font-weight:800; text-align:center; margin:0 0 6px; letter-spacing:-.02em; }
-  .pbox .lead { text-align:center; color:var(--dim); margin:0 0 26px; }
-  .pbox p { color:#d0d0d0; font-size:15px; line-height:1.5; margin:0 0 22px; }
-  .pbox label { display:block; color:var(--dim); font-size:13px; font-weight:600; margin:0 0 6px; }
-  .pbox input { width:100%; font-family:inherit; font-size:16px; color:var(--fg); background:var(--field);
-                border:1px solid var(--field); border-radius:0; outline:none; padding:13px 14px; margin-bottom:18px; }
-  .pbox input:focus { border-color:var(--select); }
-  #pcode { text-align:center; font:700 22px/1 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
-           letter-spacing:.3em; text-transform:uppercase; }
-  .big { display:block; width:100%; text-align:center; text-decoration:none; font-family:inherit; font-size:16px;
-         font-weight:700; color:#fff; background:var(--select); border:1px solid var(--select); border-radius:0;
-         padding:14px; cursor:pointer; }
-  .big:disabled { background:var(--field); border-color:var(--field); color:var(--faint); cursor:default; }
-  .big.alt { background:var(--bg); border-color:var(--border); color:var(--fg); font-weight:600; }
-  #pstat { margin:16px 0 0; color:#d0d0d0; text-align:center; min-height:20px; }
-  #pstat.err { color:var(--bad); }
-  .sas { font:800 34px/1.2 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; letter-spacing:.12em;
-         color:var(--good); margin:10px 0 0; }
-  .pbox hr { border:0; border-top:1px solid #3a3a3a; margin:30px 0 22px; }
-  .pbox .center { text-align:center; color:var(--dim); margin-bottom:12px; }
-  .pbox .fine { font-size:12px; color:var(--faint); margin:26px 0 0; line-height:1.55; }
+          flex-direction:column; padding:calc(12px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom)); }
+  body.pairing #pair { display:flex; }
+  .ptop, .pcard, .pfoot { width:100%; max-width:480px; margin-left:auto; margin-right:auto; }
+  .ptop { display:flex; align-items:center; gap:10px; padding:4px 0 16px; }
+  .ptop img { width:30px; height:30px; border-radius:6px; }
+  .ptop h1 { font-size:17px; margin:0; flex:1; }
+  .ptop h1 span { color:var(--dim); font-weight:400; }
+  .lock { font-size:11px; font-weight:800; letter-spacing:.06em; color:var(--good); background:#1b2a20;
+          border:1px solid #2e5a3b; padding:4px 9px; white-space:nowrap; }
+  .pcard { background:var(--card); border:1px solid var(--edge); padding:22px 20px 20px; }
+  .pcard h2 { font-size:23px; font-weight:800; margin:0 0 4px; }
+  .pcard .sub { color:var(--dim); font-size:14px; margin:0 0 16px; }
+  .steps { list-style:none; counter-reset:step; margin:0 0 20px; padding:0; }
+  .steps li { counter-increment:step; display:flex; gap:12px; align-items:flex-start; padding:10px 0;
+              border-top:1px solid var(--row); color:#d6d6d6; font-size:14px; line-height:1.45; }
+  .steps li:first-child { border-top:0; padding-top:2px; }
+  .steps li::before { content:counter(step); flex:none; width:22px; height:22px; margin-top:-1px; display:flex;
+                      align-items:center; justify-content:center; background:var(--select); color:#fff;
+                      font-size:12px; font-weight:800; }
+  .codebox { display:flex; align-items:center; justify-content:center; gap:6px; margin:0 0 12px; }
+  .codebox input { flex:1 1 0; min-width:0; max-width:44px; height:54px; padding:0; text-align:center;
+                   font:800 22px/1 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; text-transform:uppercase;
+                   color:var(--fg); background:var(--field); border:1px solid var(--field);
+                   border-bottom:2px solid var(--edge); border-radius:0; outline:none; caret-color:var(--select); }
+  .codebox input:focus { border-color:var(--select); }
+  .codebox input.full { border-bottom-color:var(--good); }
+  .codebox .dash { color:var(--faint); font-weight:800; flex:none; }
+  .asname { text-align:center; color:var(--dim); font-size:13px; margin:0 0 14px; }
+  .asname b { color:var(--fg); }
+  .linkbtn { background:none; border:0; padding:0 0 0 6px; color:var(--accent); font:inherit; cursor:pointer;
+             text-decoration:underline; }
+  #pname { display:none; width:100%; margin:0 0 14px; font-family:inherit; font-size:16px; color:var(--fg);
+           background:var(--field); border:1px solid var(--select); border-radius:0; outline:none; padding:11px 12px; }
+  body.renaming #pname { display:block; } body.renaming .asname { display:none; }
+  .go { display:block; width:100%; font-family:inherit; font-size:15px; font-weight:700; color:#fff;
+        background:var(--select); border:1px solid var(--select); border-radius:0; padding:13px; cursor:pointer; }
+  .go:disabled { background:var(--field); border-color:var(--field); color:var(--faint); cursor:default; }
+  #pstat { display:none; margin:14px 0 0; padding:10px 12px; background:var(--row); border-left:3px solid var(--select);
+           color:#e0e0e0; font-size:14px; line-height:1.45; }
+  #pstat.on { display:block; }
+  #pstat.err { border-left-color:var(--bad); color:#ffb4b4; }
+  .sas { font:800 32px/1.2 ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; letter-spacing:.12em;
+         color:var(--good); margin:8px 0 2px; text-align:center; }
+  .pfoot { margin-top:16px; color:var(--faint); font-size:13px; }
+  .pfoot p { margin:0 0 10px; }
+  .pfoot a { color:var(--accent); }
+  .pfoot summary { cursor:pointer; color:var(--dim); }
+  .pfoot details p { margin:8px 0 0; line-height:1.55; font-size:12.5px; }
   .unpair { margin:4px 2px 0; align-self:flex-start; }
 </style></head>
 <body>
-<div id="pair"><div class="pbox">
-  <div class="brand"><img src="/icon.png" alt=""><div><b>NeverIdle</b><span>Remote</span></div></div>
-  <h2>Pair a NeverIdle PC</h2>
-  <div class="lead">End-to-end encrypted · No account required</div>
-  <p>Open <b>NeverIdle → ⚙ Settings → Remote → Pair Device</b> on your Windows PC, then scan the QR code
-     or enter the 8-character code below:</p>
-  <label for="pcode">Pairing code</label>
-  <input id="pcode" placeholder="ABCD-2345" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false">
-  <label for="pname">This device's name</label>
-  <input id="pname" maxlength="40" autocomplete="off">
-  <button class="big" id="pgo" disabled>Pair device</button>
-  <div id="pstat"></div>
-  <hr>
-  <div class="center">Don't have NeverIdle on your PC yet?</div>
-  <a class="big alt" href="https://github.com/vsajinu/NeverIdle/releases/latest" target="_blank" rel="noopener">⤓&nbsp; Download NeverIdle</a>
-  <p class="fine">Pairing keys stay in this browser, and everything between it and your PC is end-to-end
-     encrypted. The relay still sees which PC this browser connects to and when, and the server that hosts
-     this page could change its code. Cookies never leave your PC.</p>
-</div></div>
+<div id="pair">
+  <div class="ptop"><img src="/icon.png" alt=""><h1>NeverIdle <span>Remote</span></h1><span class="lock">🔒 ENCRYPTED</span></div>
+  <div class="pcard">
+    <h2>Connect your phone</h2>
+    <p class="sub">Keep an eye on your accounts from anywhere. No sign-up, nothing to install.</p>
+    <ol class="steps">
+      <li><span>On your PC, open NeverIdle and go to <b>⚙ Settings → Remote → Pair Device</b>.</span></li>
+      <li><span>Scan the QR code it shows, or type its code below.</span></li>
+      <li><span>Check that both screens show the same 6-digit number, then click <b>Approve</b> on the PC.</span></li>
+    </ol>
+    <div class="codebox" id="pcode"><input aria-label="Character 1" maxlength="8" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"><input aria-label="Character 2" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 3" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 4" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><span class="dash">–</span><input aria-label="Character 5" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 6" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 7" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 8" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
+    <div class="asname">Shows up on your PC as <b id="pshown"></b><button class="linkbtn" id="rename">Rename</button></div>
+    <input id="pname" maxlength="40" autocomplete="off" placeholder="Name this device">
+    <button class="go" id="pgo" disabled>Connect</button>
+    <div id="pstat"></div>
+  </div>
+  <div class="pfoot">
+    <p>No NeverIdle yet? <a href="https://github.com/vsajinu/NeverIdle/releases/latest" target="_blank" rel="noopener">Get it for Windows</a></p>
+    <details><summary>How is this kept private?</summary>
+      <p>When you pair, your phone and PC agree on a secret key that never leaves them. The server in between only
+         forwards scrambled data: it can tell when your PC is online, but not what is sent. Account cookies never
+         leave your PC. Remove a device any time in ⚙ Settings → Remote → Devices.</p></details>
+  </div>
+</div>
 <header><img src="/icon.png" alt=""><h1>NeverIdle Remote</h1><span id="state" class="pill">…</span></header>
 <div id="msg"></div>
 <div class="tabs"><button class="on" data-v="home">Home</button><button data-v="stats">Stats</button></div>
@@ -480,28 +506,63 @@ function deviceName() {
            : /Firefox|FxiOS/.test(u) ? 'Firefox' : /Chrome|CriOS/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : 'Browser';
   return os + ' · ' + br;
 }
-function pstat(html, err) { $('pstat').innerHTML = html; $('pstat').className = err ? 'err' : ''; }
+function pstat(html, err) {
+  $('pstat').innerHTML = html; $('pstat').className = (html ? 'on' : '') + (err ? ' err' : '');
+}
+const boxes = [...document.querySelectorAll('#pcode input')];
+const codeVal = () => boxes.map(b => b.value).join('');
+function updateGo() {
+  boxes.forEach(b => b.classList.toggle('full', !!b.value));
+  $('pgo').disabled = codeVal().length !== 8;
+}
+function setCode(text, from = 0) {
+  const c = (codeVal().slice(0, from) + cleanCode(text)).slice(0, 8);
+  boxes.forEach((b, i) => b.value = c[i] || '');
+  updateGo();
+  const next = boxes[Math.min(c.length, 7)]; if (next && document.activeElement && boxes.includes(document.activeElement)) next.focus();
+}
+boxes.forEach((b, i) => {
+  b.oninput = () => {
+    const c = cleanCode(b.value);
+    if (c.length > 1) { setCode(c, i); return; }       // typed fast, or the phone filled it in
+    b.value = c; updateGo();
+    if (c && i < 7) boxes[i + 1].focus();
+  };
+  b.onkeydown = e => {
+    if (e.key === 'Backspace' && !b.value && i > 0) { e.preventDefault(); boxes[i - 1].value = ''; boxes[i - 1].focus(); updateGo(); }
+    else if (e.key === 'ArrowLeft' && i > 0) boxes[i - 1].focus();
+    else if (e.key === 'ArrowRight' && i < 7) boxes[i + 1].focus();
+    else if (e.key === 'Enter' && !$('pgo').disabled) startPair();
+  };
+  b.onpaste = e => {                                   // a whole code pasted anywhere fills every box
+    e.preventDefault();
+    const c = cleanCode((e.clipboardData || window.clipboardData).getData('text'));
+    setCode(c, c.length >= 8 ? 0 : i);
+  };
+  b.onfocus = () => b.select();
+});
+const myName = () => ($('pname').value.trim() || deviceName()).slice(0, 40);
+$('rename').onclick = () => { document.body.classList.add('renaming'); $('pname').focus(); $('pname').select(); };
+$('pname').oninput = () => { $('pshown').textContent = myName(); };
+$('pname').onkeydown = e => { if (e.key === 'Enter') { document.body.classList.remove('renaming'); $('pname').oninput(); } };
+$('pname').onblur = () => { document.body.classList.remove('renaming'); $('pname').oninput(); };
 function showPair(msg, err) {
   document.body.classList.add('pairing');
   if (!$('pname').value) $('pname').value = deviceName();
-  if (qrCode && !$('pcode').value) $('pcode').value = qrCode.slice(0, 4) + '-' + qrCode.slice(4);
-  $('pcode').oninput();
+  $('pshown').textContent = myName();
+  if (qrCode && !codeVal()) setCode(qrCode);
+  updateGo();
   pstat(msg ? esc(msg) : '', err);
+  if (!qrCode && boxes[0] && !msg) boxes[0].focus();
 }
-$('pcode').oninput = () => {
-  const c = cleanCode($('pcode').value), shown = c.length > 4 ? c.slice(0, 4) + '-' + c.slice(4) : c;
-  if ($('pcode').value !== shown) $('pcode').value = shown;
-  $('pgo').disabled = c.length !== 8;
-};
-$('pcode').onkeydown = e => { if (e.key === 'Enter' && !$('pgo').disabled) startPair(); };
 $('pgo').onclick = () => startPair();
 
 let pairWs = null;
 async function startPair() {
-  const code = cleanCode($('pcode').value);
+  const code = codeVal();
   if (code.length !== 8) return;
   if (!window.isSecureContext || !crypto.subtle) { pstat('This page has to be opened over https.', true); return; }
-  const name = ($('pname').value.trim() || deviceName()).slice(0, 40);
+  const name = myName();
   $('pgo').disabled = true; pstat('Connecting…');
   if (pairWs) pairWs.close();
   const kp = await crypto.subtle.generateKey({name: 'ECDH', namedCurve: 'P-256'}, false, ['deriveBits']);
@@ -509,7 +570,7 @@ async function startPair() {
   const myNonce = crypto.getRandomValues(new Uint8Array(16));
   const sock = pairWs = new WebSocket(wsBase + 'pair=' + code);
   let pc = null, over = false;
-  const fail = msg => { if (over) return; over = true; pstat(esc(msg), true); $('pcode').oninput(); try { sock.close(); } catch (e) {} };
+  const fail = msg => { if (over) return; over = true; pstat(esc(msg), true); updateGo(); try { sock.close(); } catch (e) {} };
   const sendP = o => sock.send('p.' + b64e(te.encode(JSON.stringify(o))));
   sock.onmessage = async e => {
     if (typeof e.data !== 'string' || e.data === 'pong' || over) return;

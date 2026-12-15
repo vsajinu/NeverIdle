@@ -22,6 +22,7 @@ import collections
 import ctypes
 import hashlib
 import hmac
+import io
 import json
 import os
 import queue
@@ -680,6 +681,17 @@ def stats_image(size, color=FG):
     return _PILTk.PhotoImage(img.resize((size, size), _PILImage.LANCZOS))
 
 
+def pulse_image(size, color=FG):
+    """Pulse-line icon (flat, a spike in the middle), drawn smooth."""
+    ss = 8
+    n = size * ss
+    img = _PILImage.new("RGBA", (n, n), (0, 0, 0, 0))
+    w = max(ss * 2, round(n / 9))
+    pts = [(0.06, 0.55), (0.32, 0.55), (0.42, 0.30), (0.56, 0.78), (0.66, 0.55), (0.94, 0.55)]
+    _PILDraw.Draw(img).line([(x * n, y * n) for x, y in pts], fill=color, width=w, joint="curve")
+    return _PILTk.PhotoImage(img.resize((size, size), _PILImage.LANCZOS))
+
+
 def make_card(parent):
     """A card panel: square with a thin border. Returns (outer, inner) - the same frame
     twice, kept as a pair so callers don't change."""
@@ -789,6 +801,8 @@ def load_config():
         # Remote: off by default. token = proves to the relay this PC owns its room;
         # devices = paired phones, each with its own key and role (view / control).
         "web": remote_cfg(cfg.get("web", {})),
+        # Discord: status on the profile and webhook alerts (webhook kept DPAPI-encrypted)
+        "discord": discord_cfg(cfg.get("discord", {})),
     }
     if plain_found:
         save_config(result)  # encrypt cookies left in plain text by older versions
@@ -998,6 +1012,348 @@ def _idle_tray(p):
 def roblox_pids():
     """Roblox clients that are (or may become) games: everything but idle tray processes."""
     return {p["pid"] for p in _roblox_procs() if not _idle_tray(p)}
+
+
+# ===================================================================== monitor
+class _PdhValue(ctypes.Structure):
+    _fields_ = [("CStatus", ctypes.c_uint32), ("doubleValue", ctypes.c_double)]
+
+
+class _PdhItem(ctypes.Structure):
+    _fields_ = [("szName", ctypes.c_wchar_p), ("FmtValue", _PdhValue)]
+
+
+class GpuCounters:
+    """Per-process GPU use from Windows' own performance counters (what Task Manager
+    shows): engine utilization % and dedicated video memory. read() -> {pid: (pct, bytes)}.
+    Anything missing (old Windows, no GPU counters) just gives {}."""
+    PDH_FMT_DOUBLE, PDH_MORE_DATA = 0x200, 0x800007D2
+
+    def __init__(self):
+        self.ok = False
+        try:
+            self.pdh = ctypes.WinDLL("pdh")
+            self.q = ctypes.c_void_p()
+            if self.pdh.PdhOpenQueryW(None, None, ctypes.byref(self.q)):
+                return
+            self.util, self.mem = ctypes.c_void_p(), ctypes.c_void_p()
+            add = self.pdh.PdhAddEnglishCounterW
+            if (add(self.q, r"\GPU Engine(*)\Utilization Percentage", None, ctypes.byref(self.util))
+                    or add(self.q, r"\GPU Process Memory(*)\Dedicated Usage", None, ctypes.byref(self.mem))):
+                self.pdh.PdhCloseQuery(self.q)
+                return
+            self.pdh.PdhCollectQueryData(self.q)
+            self.ok = True
+        except (OSError, AttributeError):
+            pass
+
+    def _array(self, counter):
+        size, count = ctypes.c_uint32(0), ctypes.c_uint32(0)
+        get = self.pdh.PdhGetFormattedCounterArrayW
+        if (get(counter, self.PDH_FMT_DOUBLE, ctypes.byref(size), ctypes.byref(count), None)
+                & 0xFFFFFFFF) != self.PDH_MORE_DATA:
+            return []
+        buf = (ctypes.c_byte * size.value)()
+        if get(counter, self.PDH_FMT_DOUBLE, ctypes.byref(size), ctypes.byref(count), buf):
+            return []
+        items = ctypes.cast(buf, ctypes.POINTER(_PdhItem))
+        return [(items[i].szName or "", items[i].FmtValue.doubleValue) for i in range(count.value)
+                if items[i].FmtValue.CStatus in (0, 1)]  # valid / new data
+
+    def read(self):
+        if not self.ok or self.pdh.PdhCollectQueryData(self.q):
+            return {}
+        out = {}
+        for counter, slot in ((self.util, 0), (self.mem, 1)):
+            for name, v in self._array(counter):
+                m = re.match(r"pid_(\d+)_", name)
+                if m:
+                    cur = list(out.get(int(m[1]), (0.0, 0)))
+                    cur[slot] += v if slot == 0 else int(v)
+                    out[int(m[1])] = tuple(cur)
+        return out
+
+    def close(self):
+        if self.ok:
+            self.pdh.PdhCloseQuery(self.q)
+            self.ok = False
+
+
+class ResourceMonitor:
+    """What every Roblox client uses, sampled every 2 s in the background while the
+    Information window is open: CPU, memory (working set), commit (private bytes), GPU,
+    video memory and I/O. latest() gives the last sample; history() the totals over time."""
+    EVERY = 2.0
+    KEEP = 90  # samples of history (3 minutes)
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self._latest = None
+        self._history = collections.deque(maxlen=self.KEEP)
+        self.stop_evt = threading.Event()
+        self.procs, self.io_prev = {}, {}
+
+    def start(self):
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def stop(self):
+        self.stop_evt.set()
+
+    def latest(self):
+        with self.lock:
+            return self._latest
+
+    def history(self):
+        with self.lock:
+            return list(self._history)
+
+    def run(self):
+        gpu = GpuCounters()
+        ncpu = psutil.cpu_count() or 1
+        psutil.cpu_percent(None)
+        try:
+            while not self.stop_evt.is_set():
+                try:
+                    self.sample(gpu, ncpu)
+                except Exception:
+                    pass  # one bad sample: try again next time
+                self.stop_evt.wait(self.EVERY)
+        finally:
+            gpu.close()
+
+    def sample(self, gpu, ncpu):
+        now = time.time()
+        gpu_use = gpu.read()
+        rows = []
+        for info in _roblox_procs():
+            if _idle_tray(info):
+                continue
+            pid = info["pid"]
+            try:
+                p = self.procs.get(pid)
+                if p is None:
+                    p = self.procs[pid] = psutil.Process(pid)
+                    p.cpu_percent(None)  # the first call only starts the clock
+                    cpu = None
+                else:
+                    cpu = p.cpu_percent(None) / ncpu  # share of the whole PC, like Task Manager
+                with p.oneshot():
+                    mem = p.memory_info()
+                    io = p.io_counters()
+            except psutil.Error:
+                self.procs.pop(pid, None)
+                continue
+            prev = self.io_prev.get(pid)
+            self.io_prev[pid] = (now, io.read_bytes, io.write_bytes)
+            rd = wr = None
+            if prev and now > prev[0]:
+                rd = max(0, io.read_bytes - prev[1]) / (now - prev[0])
+                wr = max(0, io.write_bytes - prev[2]) / (now - prev[0])
+            g_pct, g_mem = gpu_use.get(pid, (None, None))
+            rows.append({"pid": pid, "game": info["game"], "started": info["started"], "cpu": cpu,
+                         "mem": getattr(mem, "wset", mem.rss), "commit": getattr(mem, "private", mem.vms),
+                         "gpu": g_pct, "vram": g_mem, "read": rd, "write": wr})
+        alive = {r["pid"] for r in rows}
+        for d in (self.procs, self.io_prev):
+            for pid in [k for k in d if k not in alive]:
+                del d[pid]
+        vm = psutil.virtual_memory()
+
+        def total(key):
+            return sum(r[key] or 0 for r in rows)
+
+        totals = {"t": now, "clients": len(rows), "cpu": total("cpu"), "mem": total("mem"),
+                  "commit": total("commit"), "gpu": min(100.0, total("gpu")), "vram": total("vram"),
+                  "io": total("read") + total("write"), "read": total("read"), "write": total("write"),
+                  "pc_cpu": psutil.cpu_percent(None), "pc_mem": vm.percent, "pc_total": vm.total,
+                  "has_gpu": gpu.ok}
+        with self.lock:
+            self._latest = {"rows": rows, "totals": totals}
+            self._history.append(totals)
+
+
+def fmt_bytes(n, rate=False):
+    """844 MB / 2.9 GB / 761 KB/s."""
+    if n is None:
+        return "—"
+    suffix = "/s" if rate else ""
+    if n < 1024 ** 2:
+        return f"{n / 1024:.0f} KB{suffix}"
+    if n < 1024 ** 3:
+        return f"{n / 1024 ** 2:,.0f} MB{suffix}"
+    return f"{n / 1024 ** 3:.1f} GB{suffix}"
+
+
+def fmt_cpu(p):
+    if p is None:
+        return "—"
+    return f"{p:.1f}%" if p < 10 else f"{p:.0f}%"
+
+
+# ===================================================================== discord
+# Two optional extras, both off until turned on in the Discord window:
+#  * Status: "Playing NeverIdle" on the user's Discord profile, through the Discord app on
+#    this PC (its local pipe; nothing goes over the internet from here).
+#  * Alerts: messages in a channel of the user's choosing, through a webhook they paste.
+DISCORD_APP_ID = ""  # Discord Developer Portal -> the "NeverIdle" application -> Application ID
+DISCORD_LOGO_PNG = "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"
+WEBHOOK_RE = re.compile(r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+")
+# kind -> (label in the window, hint, colour, on by default, mention the user)
+ALERT_KINDS = {
+    "disconnect": ("Disconnected", "Kicked, the server shut down, an error code or the connection dropped.",
+                   0xF87171, True, True),
+    "crash": ("Crashed Or Closed", "A Roblox window closed without NeverIdle closing it.", 0xF87171, True, True),
+    "frozen": ("Froze", "A window stopped responding (\"Not Responding\").", 0xFBBF24, True, True),
+    "failed": ("Rejoin Failed", "A rejoin didn't get back in; NeverIdle tries again later.", 0xF87171, True, True),
+    "rejoined": ("Back In Game", "Rejoined after a disconnect, with how long it took.", 0x34D399, False, False),
+    "joined": ("Joined A Game", "Any window getting into a game, rejoins included.", 0x60A5FA, False, False),
+}
+
+
+def discord_cfg(d):
+    d = dict(d or {})
+    events = dict(d.get("events") or {})
+    return {"presence": bool(d.get("presence", False)), "webhook": str(d.get("webhook") or ""),
+            "mention": str(d.get("mention") or ""),
+            "events": {k: bool(events.get(k, spec[3])) for k, spec in ALERT_KINDS.items()}}
+
+
+def discord_image(size, color=FG):
+    """Discord's logo in one colour, for the footer button."""
+    raw = _PILImage.open(io.BytesIO(base64.b64decode(DISCORD_LOGO_PNG))).convert("RGBA")
+    solid = _PILImage.new("RGBA", raw.size, color)
+    solid.putalpha(raw.getchannel("A"))
+    return _PILTk.PhotoImage(solid.resize((size, size), _PILImage.LANCZOS))
+
+
+def mention_text(text):
+    """What the user typed in Mention -> (content, allowed_mentions) or (None, None).
+    A user ID (digits), or a role as &ID / <@&ID>."""
+    t = text.strip().replace(" ", "")
+    m = re.fullmatch(r"<?@?(&?)(\d{15,22})>?", t)
+    if not m:
+        return None, None
+    if m[1]:
+        return f"<@&{m[2]}>", {"roles": [m[2]]}
+    return f"<@{m[2]}>", {"users": [m[2]]}
+
+
+class DiscordAlerts:
+    """Sends alerts to the webhook from a background thread, one at a time, so a slow or
+    unreachable Discord never holds up the app. Keeps under Discord's rate limit."""
+
+    def __init__(self, app):
+        self.app = app
+        self.q = queue.Queue(maxsize=50)
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def send(self, webhook, payload, done=None):
+        try:
+            self.q.put_nowait((webhook, payload, done))
+        except queue.Full:
+            pass  # a flood of alerts: drop the extra ones
+
+    def run(self):
+        while True:
+            webhook, payload, done = self.q.get()
+            ok, why = False, ""
+            for _ in range(3):
+                try:
+                    r = requests.post(webhook, json=payload, timeout=10,
+                                      headers={"User-Agent": f"NeverIdle/{APP_VERSION}"})
+                    if r.status_code == 429:  # rate limited: wait as long as Discord says
+                        time.sleep(min(float(r.json().get("retry_after", 2)), 30))
+                        continue
+                    ok = r.ok
+                    why = "" if ok else ("the webhook was deleted" if r.status_code == 404
+                                         else f"Discord said {r.status_code}")
+                except (requests.RequestException, ValueError) as e:
+                    why = type(e).__name__
+                break
+            if done:
+                self.app.post("discord_sent", done, ok, why)
+            time.sleep(1.2)
+
+
+class DiscordPresence:
+    """"Playing NeverIdle" on the user's Discord profile, through the Discord app's local
+    pipe ("discord-ipc-N"). set(details, state, start) from the Tk thread; the
+    thread (re)connects when Discord is open and clears the status when turned off."""
+
+    def __init__(self):
+        self.want = None  # (details, state, start) or None for "nothing shown"
+        self.sent = None
+        self.pipe = None
+        self.wake = threading.Event()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def set(self, activity):
+        if activity != self.want:
+            self.want = activity
+            self.wake.set()
+
+    def _frame(self, op, obj):
+        data = json.dumps(obj).encode()
+        self.pipe.write(struct.pack("<II", op, len(data)) + data)
+        op_in, n = struct.unpack("<II", self.pipe.read(8))
+        reply = json.loads(self.pipe.read(n) or b"{}")
+        if op_in == 2:  # closed by Discord
+            raise OSError(reply.get("message", "closed"))
+        return reply
+
+    def _connect(self):
+        for i in range(10):
+            try:
+                self.pipe = open(rf"\\.\pipe\discord-ipc-{i}", "r+b", buffering=0)
+                break
+            except OSError:
+                continue
+        else:
+            return False
+        try:
+            self._frame(0, {"v": 1, "client_id": DISCORD_APP_ID})
+            return True
+        except Exception:
+            self._close()
+            return False
+
+    def _close(self):
+        try:
+            self.pipe and self.pipe.close()
+        except OSError:
+            pass
+        self.pipe, self.sent = None, None
+
+    def run(self):
+        while True:
+            self.wake.wait(30)
+            self.wake.clear()
+            want = self.want
+            if not DISCORD_APP_ID or want == self.sent:
+                continue
+            if want is None:  # turned off: clear it, then let go of the pipe
+                if self.pipe:
+                    try:
+                        self._frame(1, {"cmd": "SET_ACTIVITY", "args": {"pid": os.getpid()},
+                                        "nonce": uuid.uuid4().hex})
+                    except Exception:
+                        pass
+                self._close()
+                self.sent = None
+                continue
+            if not self.pipe and not self._connect():
+                continue  # Discord isn't open: try again in 30 s
+            details, state, start = want
+            activity = {"details": details, "state": state,
+                        "assets": {"large_image": "logo", "large_text": f"NeverIdle {APP_VERSION}"}}
+            if start:
+                activity["timestamps"] = {"start": int(start)}
+            try:
+                self._frame(1, {"cmd": "SET_ACTIVITY", "nonce": uuid.uuid4().hex,
+                                "args": {"pid": os.getpid(), "activity": activity}})
+                self.sent = want
+            except Exception:
+                self._close()  # Discord closed: reconnect next time
 
 
 def tray_record(exe):
@@ -2276,6 +2632,7 @@ class Engine(threading.Thread):
             took = time.time() - st.get("down_at", time.time())
             self.log(f"Recovered - back in game {fmt_dur(took, seconds=True)} after it dropped.",
                      acc["name"], "success")
+            self.app.post("alert", "rejoined", acc["name"], f"Back in game after {fmt_dur(took, seconds=True)}.")
         if (st["log_path"] and not st["in_game"]
                 and time.time() - st["launched_at"] > self.settings()["join_timeout_sec"]):
             self.restart(acc, st, "Never got into the game")
@@ -2329,6 +2686,7 @@ class Engine(threading.Thread):
         st["next_try"] = time.time() + delay
         self.status(acc["id"], f"{why} - retrying in {delay}s", pid=None)
         self.log(f"{why}.", acc["name"], "error")
+        self.app.post("alert", "failed", acc["name"], f"{why}. Trying again in {fmt_dur(delay, seconds=True)}.")
         self.log(f"Retrying in {fmt_dur(delay, seconds=True)}.", acc["name"], "retry")
 
     def launch(self, acc, st, reason=None):
@@ -2341,6 +2699,10 @@ class Engine(threading.Thread):
                 st["down"], st["down_at"] = True, time.time()
                 self.app.post("stat", "down", acc["id"], st["pid"])
         if reason:
+            kind = ("crash" if reason.startswith("Window closed") else "frozen" if reason.startswith("Window frozen")
+                    else "disconnect" if reason.startswith("Disconnected") else None)
+            if kind:
+                self.app.post("alert", kind, acc["name"], f"{reason}. Rejoining…")
             level = ("info" if reason == "Rejoin requested" else
                      "warning" if reason.startswith(("Sitting", "Never")) else "error")
             self.log(f"{reason}.", acc["name"], level)
@@ -2425,6 +2787,7 @@ class Engine(threading.Thread):
         where = f"{game} (private server)" if acc.get("link_code") else game
         self.status(acc["id"], "Running" if st["log_path"] else "Running (crash detection only)", pid=st["pid"])
         self.log(f"Joined {where} · PID {st['pid']}", acc["name"], "success")
+        self.app.post("alert", "joined", acc["name"], f"Joined {where}.")
         # the gap runs from this launch's start, so it's the real time between launches
         self.wait(max(0, s["seconds_between_launches"] - (time.time() - started)))
 
@@ -3083,6 +3446,7 @@ class App(tk.Tk):
         if self.cfg["settings"].get("auto_start") and any(a["enabled"] for a in self.cfg["accounts"]):
             self.after(2500, self.auto_start)
         self.after(4000, self.check_for_update)
+        self.after(3000, self.update_presence)  # Discord status (does nothing while off)
 
     # ---------------------------------------------------------------- layout
     def build_ui(self):
@@ -3148,6 +3512,13 @@ class App(tk.Tk):
         chart = {"image": self.stats_img} if self.stats_img else {"text": "📊"}
         ttk.Button(foot, style="Icon.TButton", command=self.open_stats, cursor="hand2",
                    **chart).pack(side="right", padx=(0, px(6)))
+        try:
+            self.discord_img = discord_image(px(22)) if _PILImage else None
+        except Exception:
+            self.discord_img = None
+        logo = {"image": self.discord_img} if self.discord_img else {"text": "Discord"}
+        ttk.Button(foot, style="Icon.TButton", command=self.open_discord, cursor="hand2",
+                   **logo).pack(side="right", padx=(0, px(6)))
         self.foot = foot  # the "update available" button goes here when there is one
         self.pulse_on = False
 
@@ -3388,6 +3759,10 @@ class App(tk.Tk):
                     self.show_update(ev[1], ev[2])
                 elif ev[0] == "web_cmd":
                     self.web_command(*ev[1:])
+                elif ev[0] == "alert":
+                    self.discord_alert(*ev[1:])
+                elif ev[0] == "discord_sent":
+                    self.discord_sent(*ev[1:])
                 elif ev[0] == "remote_pair":
                     self.on_remote_pair(*ev[1:])
                 elif ev[0] == "window":
@@ -3965,105 +4340,481 @@ class App(tk.Tk):
                     ("uptime", "Connection Uptime", "good"), ("last", "Last Disconnect", "warn"),
                     ("longest", "Longest Uninterrupted Session", "cyan"), ("rec", "Average Recovery Time", "accent")]
 
+    # ---------------------------------------------------------------- discord
+    def discord_alert(self, kind, name, detail):
+        """An engine event: post it to the webhook if that alert is turned on."""
+        d = self.cfg["discord"]
+        if not d["webhook"] or not d["events"].get(kind) or kind not in ALERT_KINDS:
+            return
+        try:
+            hook = decrypt_cookie(d["webhook"])
+        except Exception:
+            return
+        label, _hint, color, _default, ping = ALERT_KINDS[kind]
+        payload = {"username": "NeverIdle", "allowed_mentions": {"parse": []},
+                   "embeds": [{"title": f"{label}: {self.shown_name(name) or 'an account'}",
+                               "description": detail, "color": color,
+                               "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                               "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
+        if ping:
+            content, allowed = mention_text(d["mention"])
+            if content:
+                payload["content"], payload["allowed_mentions"] = content, allowed
+        if not getattr(self, "discord_alerts", None):
+            self.discord_alerts = DiscordAlerts(self)
+        self.discord_alerts.send(hook, payload)
+
+    def discord_sent(self, done, ok, why):
+        """A test message went out (or didn't): say so in the Discord window."""
+        lbl = getattr(self, "discord_status", None)
+        if done == "test" and lbl and lbl.winfo_exists():
+            lbl.configure(text="Sent - check your channel. ✓" if ok else f"Didn't send: {why}.",
+                          fg=GREEN if ok else PINK)
+
+    def update_presence(self):
+        """Every 15 s: what the Discord profile shows (nothing when the status is off)."""
+        if self.cfg["discord"]["presence"] and DISCORD_APP_ID:
+            if not getattr(self, "discord_rpc", None):
+                self.discord_rpc = DiscordPresence()
+            enabled = [a for a in self.snapshot_accounts() if a["enabled"]]
+            playing = sum(1 for a in enabled if self.presence.get(a["id"]) == "game")
+            if self.engine:
+                details = f"Keeping {len(enabled)} account{'s' if len(enabled) != 1 else ''} in game"
+                state = f"{playing} of {len(enabled)} in game now"
+            else:
+                details, state = "Auto-rejoin is off", f"{playing} account{'s' if playing != 1 else ''} in game"
+            self.discord_rpc.set((details, state, self.session_started if self.engine else None))
+        elif getattr(self, "discord_rpc", None):
+            self.discord_rpc.set(None)
+        self.after(15000, self.update_presence)
+
+    def open_discord(self):
+        """The Discord window (button with the Discord logo, bottom right)."""
+        old = getattr(self, "discord_win", None)
+        if old and old.winfo_exists():
+            old.lift()
+            return
+        win = self.discord_win = tk.Toplevel(self)
+        win.withdraw()
+        win.title("Discord")
+        win.resizable(False, False)
+        win.transient(self)
+        body = ttk.Frame(win, padding=px(18))
+        body.pack(fill="both", expand=True)
+        d = self.cfg["discord"]
+        wrap = px(470)
+
+        head = tk.Frame(body, bg=BG)
+        head.pack(fill="x")
+        try:
+            win.logo = discord_image(px(30), "#5865F2") if _PILImage else None
+        except Exception:
+            win.logo = None
+        if win.logo:
+            tk.Label(head, image=win.logo, bg=BG).pack(side="left", padx=(0, px(10)))
+        titles = tk.Frame(head, bg=BG)
+        titles.pack(side="left")
+        tk.Label(titles, text="Discord", bg=BG, fg=FG, font=(FONT, 15, "bold")).pack(anchor="w")
+        tk.Label(titles, text="Your status on Discord, and alerts in a channel you pick.", bg=BG,
+                 fg=FG_DIM, font=(FONT, 9)).pack(anchor="w")
+
+        def section(title):
+            tk.Label(body, text=f"✦ {title}", bg=BG, fg=ACCENT_HOVER, font=(FONT, 9, "bold")).pack(
+                anchor="w", pady=(px(16), px(4)))
+            outer, inner = make_card(body)
+            outer.pack(fill="x")
+            box = tk.Frame(inner, bg=CARD)
+            box.pack(fill="x", padx=px(12), pady=px(10))
+            return box
+
+        def check(parent, text, hint, is_on, flip, enabled=True):
+            row = tk.Frame(parent, bg=CARD)
+            row.pack(fill="x", pady=px(3))
+            lbl = tk.Label(row, text="  " + text, font=(FONT, 10), bg=CARD, fg=FG if enabled else FG_DIM,
+                           compound="left", cursor="hand2" if enabled else "",
+                           image=self.box_on if is_on() else self.box_off)
+            lbl.pack(anchor="w")
+            tk.Label(row, text=hint, bg=CARD, fg=FG_DIM, font=(FONT, 8), wraplength=wrap,
+                     justify="left").pack(anchor="w", padx=(px(26), 0))
+            if enabled:
+                def clicked(_e=None):
+                    flip()
+                    lbl.configure(image=self.box_on if is_on() else self.box_off)
+                lbl.bind("<Button-1>", clicked)
+
+        def hint(parent, text, **kw):
+            tk.Label(parent, text=text, bg=CARD, fg=FG_DIM, font=(FONT, 8), wraplength=wrap,
+                     justify="left").pack(anchor="w", **kw)
+
+        # ---- status on the profile
+        box = section("STATUS")
+
+        def flip_presence():
+            with self.lock:
+                d["presence"] = not d["presence"]
+            self.persist()
+
+        check(box, "Show NeverIdle On My Discord Profile",
+              "Shows “Playing NeverIdle” and how many accounts are in game. Needs the Discord app "
+              "open on this PC." + ("" if DISCORD_APP_ID else "  (Not available in this version yet.)"),
+              lambda: d["presence"], flip_presence, enabled=bool(DISCORD_APP_ID))
+
+        # ---- webhook alerts
+        box = section("ALERTS IN A CHANNEL")
+        tk.Label(box, text="Webhook URL", bg=CARD, fg=FG, font=(FONT, 10, "bold")).pack(anchor="w")
+        hint(box, "In Discord: the channel's ⚙ Edit Channel → Integrations → Webhooks → New Webhook → "
+                  "Copy Webhook URL. Kept encrypted on this PC.")
+        row = tk.Frame(box, bg=CARD)
+        row.pack(fill="x", pady=(px(6), 0))
+        url = ttk.Entry(row, width=46)
+        url.pack(side="left", fill="x", expand=True)
+        status = self.discord_status = tk.Label(box, text="", bg=CARD, fg=FG_DIM, font=(FONT, 8))
+
+        def shown_saved():
+            url.delete(0, "end")
+            if d["webhook"]:
+                url.insert(0, "Saved ✓ - paste a new one to change it")
+                url.configure(foreground=FG_DIM)
+
+        def save(_e=None):
+            text = url.get().strip()
+            if text.startswith("Saved ✓"):
+                return
+            if not WEBHOOK_RE.fullmatch(text):
+                status.configure(text="That isn't a Discord webhook URL (it starts with "
+                                      "https://discord.com/api/webhooks/).", fg=PINK)
+                return
+            with self.lock:
+                d["webhook"] = encrypt_cookie(text)
+            self.persist()
+            shown_saved()
+            status.configure(text="Saved. Click Send Test to check it.", fg=GREEN)
+
+        def test():
+            if not d["webhook"]:
+                status.configure(text="Save a webhook URL first.", fg=PINK)
+                return
+            if not getattr(self, "discord_alerts", None):
+                self.discord_alerts = DiscordAlerts(self)
+            content, allowed = mention_text(d["mention"])
+            payload = {"username": "NeverIdle", "allowed_mentions": allowed or {"parse": []},
+                       "embeds": [{"title": "NeverIdle is connected ✓", "color": 0x0078D4,
+                                   "description": "Alerts you turned on will show up in this channel.",
+                                   "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
+            if content:
+                payload["content"] = content
+            status.configure(text="Sending…", fg=FG_DIM)
+            self.discord_alerts.send(decrypt_cookie(d["webhook"]), payload, done="test")
+
+        def remove():
+            if d["webhook"] and messagebox.askyesno(APP_TITLE, "Remove the webhook? No more alerts "
+                                                               "will be sent.", parent=win):
+                with self.lock:
+                    d["webhook"] = ""
+                self.persist()
+                shown_saved()
+                status.configure(text="Removed.", fg=FG_DIM)
+
+        url.bind("<FocusIn>", lambda e: url.get().startswith("Saved ✓") and (
+            url.delete(0, "end"), url.configure(foreground=FG)))
+        url.bind("<Return>", save)
+        ttk.Button(row, text="Save", command=save).pack(side="left", padx=(px(6), 0))
+        ttk.Button(row, text="Send Test", command=test).pack(side="left", padx=(px(6), 0))
+        ttk.Button(row, text="Remove", command=remove, style="Danger.TButton").pack(side="left", padx=(px(6), 0))
+        status.pack(anchor="w", pady=(px(4), 0))
+        shown_saved()
+
+        tk.Frame(box, bg=ROW_ALT, height=1).pack(fill="x", pady=(px(10), px(8)))
+        tk.Label(box, text="Ping Me", bg=CARD, fg=FG, font=(FONT, 10, "bold")).pack(anchor="w")
+        hint(box, "Your Discord user ID (right-click your name → Copy User ID), or a role as &ID. "
+                  "Problems (🔔 below) mention it. Leave empty for no ping.")
+        mention = ttk.Entry(box, width=30)
+        mention.insert(0, d["mention"])
+        mention.pack(anchor="w", pady=(px(6), 0))
+        m_note = tk.Label(box, text="", bg=CARD, fg=FG_DIM, font=(FONT, 8))
+        m_note.pack(anchor="w")
+
+        def save_mention(_e=None):
+            text = mention.get().strip()
+            if text and not mention_text(text)[0]:
+                m_note.configure(text="That isn't an ID: it's a long number, like 123456789012345678.",
+                                 fg=PINK)
+                return
+            if text != d["mention"]:
+                with self.lock:
+                    d["mention"] = text
+                self.persist()
+                m_note.configure(text="Saved." if text else "No ping.", fg=GREEN if text else FG_DIM)
+
+        mention.bind("<FocusOut>", save_mention)
+        mention.bind("<Return>", save_mention)
+
+        # ---- which alerts
+        box = section("SEND AN ALERT WHEN")
+        for kind, (label, why, _color, _default, ping) in ALERT_KINDS.items():
+            def flip(k=kind):
+                with self.lock:
+                    d["events"][k] = not d["events"][k]
+                self.persist()
+            check(box, label + ("  🔔" if ping else ""), why, lambda k=kind: d["events"][k], flip)
+
+        foot = ttk.Frame(body)
+        foot.pack(fill="x", pady=(px(14), 0))
+
+        def done():
+            save_mention()
+            win.destroy()
+
+        ttk.Button(foot, text="Done", command=done).pack(side="right")
+        win.protocol("WM_DELETE_WINDOW", done)
+        win.bind("<Escape>", lambda e: done())
+        win.update_idletasks()
+        self.centre_on(win, self)
+        win.deiconify()
+        dark_titlebar(win)
+
     def open_stats(self):
-        """Statistics window behind the chart button (bottom right, next to the gear)."""
+        """Information window behind the chart button (bottom right, next to the gear):
+        a Statistics tab (rejoins, uptime, playtime) and a Monitor tab (what each Roblox
+        client uses right now: CPU, memory, GPU, I/O)."""
         if self.stats_win and self.stats_win.winfo_exists():
             self.stats_win.lift()
             return
         win = self.stats_win = tk.Toplevel(self)
         win.withdraw()
-        win.title("Statistics")
+        win.title("Information")
         win.transient(self)
-        win.minsize(px(760), px(420))
+        win.minsize(px(820), px(460))
         body = ttk.Frame(win, padding=px(16))
         body.pack(fill="both", expand=True)
+        monitor = ResourceMonitor()
+        monitor.start()
+        win.bind("<Destroy>", lambda e: e.widget is win and monitor.stop())
 
-        head = tk.Frame(body, bg=BG)
+        # ---- tab bar: flat buttons, the open one filled blue
+        bar = tk.Frame(body, bg=BG)
+        bar.pack(fill="x", pady=(0, px(12)))
+        pages, tabs = {}, {}
+        state = {"tab": "stats"}
+
+        def show(tab):
+            state["tab"] = tab
+            for k, (lbl, page) in tabs.items():
+                on = k == tab
+                lbl.configure(bg=SELECT if on else BTN, fg=FG if on else FG_DIM,
+                              highlightbackground=SELECT if on else BORDER)
+                if k in icons:
+                    lbl.configure(image=icons[k][0 if on else 1])
+                (page.pack if on else page.pack_forget)(**({"fill": "both", "expand": True} if on else {}))
+            reset_btn.pack_forget()
+            if tab == "stats":
+                reset_btn.pack(side="right", padx=(0, px(8)))
+            note.configure(text="Uptime = time in game while auto-rejoin was on. Saved on this PC."
+                           if tab == "stats" else
+                           "Live, every 2 seconds. CPU is a share of the whole PC, like Task Manager. "
+                           "Commit = memory set aside for it.")
+
+        content = tk.Frame(body, bg=BG)
+        content.pack(fill="both", expand=True)
+        icons = {}
+        if _PILImage:  # white on the open tab, grey on the other
+            try:
+                for key, draw in (("stats", stats_image), ("monitor", pulse_image)):
+                    icons[key] = (draw(px(16), FG), draw(px(16), FG_DIM))
+            except Exception:
+                icons = {}
+        win.tab_icons = icons  # keep references, or Tk shows nothing
+        for key, text in (("stats", "Statistics"), ("monitor", "Monitor")):
+            lbl = tk.Label(bar, text=("  " + text) if icons else text, font=(FONT, 10, "bold"), bg=BTN,
+                           fg=FG_DIM, cursor="hand2", compound="left", padx=px(16), pady=px(6),
+                           highlightthickness=1, highlightbackground=BORDER)
+            lbl.pack(side="left", padx=(0, px(6)))
+            lbl.bind("<Button-1>", lambda e, k=key: show(k))
+            pages[key] = tk.Frame(content, bg=BG)
+            tabs[key] = (lbl, pages[key])
+
+        colors = {"accent": ACCENT_HOVER, "cyan": CYAN, "good": GREEN, "bad": PINK, "warn": YELLOW}
+
+        def card_grid(parent, spec, per_row, spark=()):
+            """Summary cards: value, label, subtitle, and a small history line for keys in spark."""
+            grid = tk.Frame(parent, bg=BG)
+            grid.pack(fill="x", pady=(px(10), px(4)))
+            cards = {}
+            for n, (key, label, color) in enumerate(spec):
+                outer, inner = make_card(grid)
+                outer.grid(row=n // per_row, column=n % per_row, sticky="nsew", padx=px(4), pady=px(4))
+                value = tk.Label(inner, text="—", bg=CARD, fg=color, font=(FONT, 17, "bold"), anchor="w")
+                value.pack(fill="x", padx=px(10), pady=(px(6), 0))
+                tk.Label(inner, text=label, bg=CARD, fg=FG, font=(FONT, 9), anchor="w").pack(fill="x", padx=px(10))
+                sub = tk.Label(inner, text="", bg=CARD, fg=FG_DIM, font=(FONT, 8), anchor="w")
+                sub.pack(fill="x", padx=px(10), pady=(0, px(6) if key not in spark else 0))
+                line = None
+                if key in spark:
+                    line = tk.Canvas(inner, height=px(26), bg=CARD, highlightthickness=0, bd=0)
+                    line.pack(fill="x", padx=px(10), pady=(px(2), px(8)))
+                cards[key] = (value, sub, line, color)
+            for c in range(per_row):
+                grid.columnconfigure(c, weight=1, uniform="card")
+            return cards
+
+        def table(parent, cols, height=8):
+            outer, card = make_card(parent)
+            outer.pack(fill="both", expand=True)
+            tree = ttk.Treeview(card, columns=[c[0] for c in cols], show="headings", height=height,
+                                selectmode="none")
+            for c, text, w, anchor in cols:
+                tree.heading(c, text=text, anchor=anchor)
+                tree.column(c, width=px(w), anchor=anchor, stretch=(c in ("name", "account")))
+            tree.tag_configure("alt", background=ROW_ALT)
+            tree.tag_configure("good", foreground=GREEN)
+            tree.tag_configure("warn", foreground=YELLOW)
+            tree.tag_configure("idle", foreground=FG_DIM)
+            sy = ttk.Scrollbar(card, orient="vertical", command=tree.yview)
+            tree.configure(yscrollcommand=sy.set)
+            tree.pack(side="left", fill="both", expand=True, padx=px(2), pady=px(2))
+            sy.pack(side="right", fill="y")
+            return tree
+
+        # ---- Statistics tab
+        sp = pages["stats"]
+        head = tk.Frame(sp, bg=BG)
         head.pack(fill="x")
         tk.Label(head, text="✦ STATISTICS", bg=BG, fg=ACCENT_HOVER, font=(FONT, 11, "bold")).pack(side="left")
         tk.Label(head, text="today, since midnight  ·  longest session and last disconnect: all time",
                  bg=BG, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
-
-        # summary cards, 4 per row
-        grid = tk.Frame(body, bg=BG)
-        grid.pack(fill="x", pady=(px(10), px(4)))
-        cards = {}
-        colors = {"accent": ACCENT_HOVER, "cyan": CYAN, "good": GREEN, "bad": PINK, "warn": YELLOW}
-        spec = [(k, label, colors[c]) for k, label, c in self.STATS_LABELS]
-        for n, (key, label, color) in enumerate(spec):
-            outer, inner = make_card(grid)
-            outer.grid(row=n // 4, column=n % 4, sticky="nsew", padx=px(4), pady=px(4))
-            value = tk.Label(inner, text="—", bg=CARD, fg=color, font=(FONT, 17, "bold"), anchor="w")
-            value.pack(fill="x", padx=px(10), pady=(px(6), 0))
-            tk.Label(inner, text=label, bg=CARD, fg=FG, font=(FONT, 9), anchor="w").pack(
-                fill="x", padx=px(10))
-            sub = tk.Label(inner, text="", bg=CARD, fg=FG_DIM, font=(FONT, 8), anchor="w")
-            sub.pack(fill="x", padx=px(10), pady=(0, px(6)))
-            cards[key] = (value, sub)
-        for c in range(4):
-            grid.columnconfigure(c, weight=1, uniform="card")
-
-        # per-account table
-        tk.Label(body, text="✦ PER ACCOUNT", bg=BG, fg=ACCENT_HOVER, font=(FONT, 9, "bold")).pack(
+        stat_cards = card_grid(sp, [(k, label, colors[c]) for k, label, c in self.STATS_LABELS], 4)
+        tk.Label(sp, text="✦ PER ACCOUNT", bg=BG, fg=ACCENT_HOVER, font=(FONT, 9, "bold")).pack(
             anchor="w", pady=(px(10), px(4)))
-        t_outer, t_card = make_card(body)
-        t_outer.pack(fill="both", expand=True)
-        cols = [("name", "Username", 150, "w"), ("session", "Session", 80, "center"),
-                ("play", "Today", 80, "center"), ("ok", "Rejoins", 70, "center"),
-                ("fail", "Failed", 65, "center"), ("uptime", "Uptime", 70, "center"),
-                ("last", "Last Disconnect", 150, "center"), ("longest", "Longest", 80, "center"),
-                ("rec", "Avg Recovery", 125, "center")]
-        tree = ttk.Treeview(t_card, columns=[c[0] for c in cols], show="headings", height=8,
-                            selectmode="none")
-        for c, text, w, anchor in cols:
-            tree.heading(c, text=text, anchor=anchor)
-            tree.column(c, width=px(w), anchor=anchor, stretch=(c == "name"))
-        tree.tag_configure("alt", background=ROW_ALT)
-        tree.tag_configure("good", foreground=GREEN)
-        tree.tag_configure("idle", foreground=FG_DIM)
-        sy = ttk.Scrollbar(t_card, orient="vertical", command=tree.yview)
-        tree.configure(yscrollcommand=sy.set)
-        tree.pack(side="left", fill="both", expand=True, padx=px(2), pady=px(2))
-        sy.pack(side="right", fill="y")
+        stat_tree = table(sp, [("name", "Username", 150, "w"), ("session", "Session", 80, "center"),
+                               ("play", "Today", 80, "center"), ("ok", "Rejoins", 70, "center"),
+                               ("fail", "Failed", 65, "center"), ("uptime", "Uptime", 70, "center"),
+                               ("last", "Last Disconnect", 150, "center"), ("longest", "Longest", 80, "center"),
+                               ("rec", "Avg Recovery", 125, "center")])
 
+        # ---- Monitor tab
+        mp = pages["monitor"]
+        head = tk.Frame(mp, bg=BG)
+        head.pack(fill="x")
+        tk.Label(head, text="✦ MONITOR", bg=BG, fg=ACCENT_HOVER, font=(FONT, 11, "bold")).pack(side="left")
+        running = tk.Label(head, text="", bg=BG, fg=GREEN, font=(FONT, 9, "bold"))
+        running.pack(side="left", padx=(px(10), 0))
+        tk.Label(head, text="every Roblox window on this PC  ·  lines: the last 3 minutes",
+                 bg=BG, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
+        mon_cards = card_grid(mp, [("clients", "Roblox Windows", FG), ("cpu", "CPU, All Clients", ACCENT_HOVER),
+                                   ("mem", "Memory, All Clients", CYAN), ("commit", "Commit, All Clients", YELLOW),
+                                   ("gpu", "GPU, All Clients", GREEN), ("io", "Read + Write", PINK)],
+                              3, spark=("cpu", "mem", "gpu", "io"))
+        tk.Label(mp, text="✦ PER CLIENT", bg=BG, fg=ACCENT_HOVER, font=(FONT, 9, "bold")).pack(
+            anchor="w", pady=(px(10), px(4)))
+        mon_cols = [("account", "Account", 150, "w"), ("state", "State", 90, "center"),
+                    ("pid", "PID", 65, "center"), ("cpu", "CPU", 60, "e"), ("mem", "Memory", 80, "e"),
+                    ("commit", "Commit", 80, "e"), ("gpu", "GPU", 55, "e"), ("vram", "GPU Mem", 80, "e"),
+                    ("read", "Read", 85, "e"), ("write", "Write", 85, "e"), ("up", "Up", 70, "center")]
+        mon_tree = table(mp, mon_cols, height=6)
+
+        # ---- footer
         foot = ttk.Frame(body)
         foot.pack(fill="x", pady=(px(12), 0))
-        ttk.Label(foot, text="Uptime = time in game while auto-rejoin was on. Saved on this PC.",
-                  foreground=FG_DIM, font=(FONT, 8)).pack(side="left")
+        note = ttk.Label(foot, foreground=FG_DIM, font=(FONT, 8))
+        note.pack(side="left")
         ttk.Button(foot, text="Done", command=win.destroy).pack(side="right")
 
         def reset():
             if messagebox.askyesno(APP_TITLE, "Reset all statistics?\nThis can't be undone.", parent=win):
                 self.stat_store.reset()
                 self.in_game_since.clear()
-                refresh(once=True)
+                refresh_stats()
 
-        ttk.Button(foot, text="Reset", command=reset, style="Danger.TButton").pack(
-            side="right", padx=(0, px(8)))
+        reset_btn = ttk.Button(foot, text="Reset", command=reset, style="Danger.TButton")
 
-        def refresh(once=False):
-            if not win.winfo_exists():
+        def spark(canvas, values, color, top=None):
+            """A small line of recent values, scaled to the biggest one (or to top)."""
+            canvas.delete("all")
+            w, h = canvas.winfo_width(), canvas.winfo_height()
+            if w < 10 or len(values) < 2:
                 return
+            hi = top or max(max(values), 1e-9)
+            step = w / (ResourceMonitor.KEEP - 1)
+            x0 = w - step * (len(values) - 1)
+            pts = []
+            for i, v in enumerate(values):
+                pts += [x0 + i * step, h - 2 - (h - 4) * min(v / hi, 1)]
+            canvas.create_line(0, h - 1, w, h - 1, fill=BORDER)
+            canvas.create_line(*pts, fill=color, width=max(1, px(1.5)), smooth=True)
+
+        def refresh_stats():
             summary, per_account = self.stats_summary()
             for key, (text, sub) in summary.items():
-                cards[key][0].configure(text=text)
-                cards[key][1].configure(text=sub)
-            tree.delete(*tree.get_children())
+                stat_cards[key][0].configure(text=text)
+                stat_cards[key][1].configure(text=sub)
+            stat_tree.delete(*stat_tree.get_children())
             for n, row in enumerate(per_account):
                 tags = ["good" if row["in_game"] else "idle"] + (["alt"] if n % 2 else [])
-                tree.insert("", "end", tags=tags, values=tuple(row[c] for c in self.STATS_COLUMNS))
-            if not once:
-                win.after(2000, refresh)
+                stat_tree.insert("", "end", tags=tags, values=tuple(row[c] for c in self.STATS_COLUMNS))
 
+        def refresh_monitor():
+            snap = monitor.latest()
+            if not snap:
+                running.configure(text="measuring…")
+                return
+            t, hist = snap["totals"], monitor.history()
+            owner = {}
+            for a in self.snapshot_accounts():
+                pid = self.shown_pid(a["id"])
+                if pid:
+                    owner[pid] = self.shown_name(a["name"])
+            n = t["clients"]
+            running.configure(text=f"● {n} running" if n else "○ none running",
+                              fg=GREEN if n else FG_DIM)
+            gb = t["pc_total"] / 1024 ** 3
+            vals = {"clients": (str(n), f"{len(owner)} of them NeverIdle's accounts" if n else "no Roblox open"),
+                    "cpu": (fmt_cpu(t["cpu"]), f"whole PC: {t['pc_cpu']:.0f}%"),
+                    "mem": (fmt_bytes(t["mem"]), f"PC: {t['pc_mem']:.0f}% of {gb:.0f} GB in use"),
+                    "commit": (fmt_bytes(t["commit"]), "set aside, incl. paged out"),
+                    "gpu": ((f"{t['gpu']:.0f}%", f"{fmt_bytes(t['vram'])} video memory") if t["has_gpu"]
+                            else ("—", "Windows doesn't report it here")),
+                    "io": (fmt_bytes(t["io"], rate=True),
+                           f"read {fmt_bytes(t['read'], True)}  ·  write {fmt_bytes(t['write'], True)}")}
+            for key, (text, sub) in vals.items():
+                value, sub_lbl, line, color = mon_cards[key]
+                value.configure(text=text)
+                sub_lbl.configure(text=sub)
+                if line is not None:
+                    spark(line, [h[key] for h in hist], color, top=100 if key in ("cpu", "gpu") else None)
+            mon_tree.delete(*mon_tree.get_children())
+            rows = sorted(snap["rows"], key=lambda r: (r["pid"] not in owner, owner.get(r["pid"], ""), r["pid"]))
+            if not rows:
+                mon_tree.insert("", "end", tags=["idle"], values=("No Roblox windows open",) + ("",) * 10)
+            for i, r in enumerate(rows):
+                name = owner.get(r["pid"], "Not NeverIdle's")
+                state = "In game" if r["game"] else "Starting…"
+                tags = ["good" if r["game"] else "warn"] + (["alt"] if i % 2 else [])
+                if r["pid"] not in owner:
+                    tags[0] = "idle"
+                mon_tree.insert("", "end", tags=tags, values=(
+                    name, state, r["pid"], fmt_cpu(r["cpu"]), fmt_bytes(r["mem"]), fmt_bytes(r["commit"]),
+                    fmt_cpu(r["gpu"]), fmt_bytes(r["vram"]), fmt_bytes(r["read"], True),
+                    fmt_bytes(r["write"], True), fmt_dur(time.time() - r["started"])))
+
+        def refresh():
+            if not win.winfo_exists():
+                return
+            refresh_stats()
+            refresh_monitor()
+            win.after(2000, refresh)
+
+        show("stats")
         refresh()
+        win.after(700, refresh_monitor)  # first sample arrives just after opening
         win.bind("<Escape>", lambda e: win.destroy())
         win.update_idletasks()
-        w, h = max(win.winfo_reqwidth(), px(960)), win.winfo_reqheight()
+        w, h = max(win.winfo_reqwidth(), px(980)), win.winfo_reqheight()
         x = self.winfo_rootx() + (self.winfo_width() - w) // 2
         y = self.winfo_rooty() + (self.winfo_height() - h) // 2
         win.geometry(f"{w}x{h}+{max(x, 0)}+{max(y, 0)}")
         win.deiconify()
         dark_titlebar(win)
+        win.show_tab = show  # for tests
 
     def row_tags(self, a, index):
         tags = [status_tag(self.row_status(a))]
@@ -4740,10 +5491,28 @@ class App(tk.Tk):
         ttk.Label(body, text="Scan with your phone's camera", font=(FONT, 11, "bold")).pack()
         win.qr = tk.Label(body, bd=0, bg=BG)
         win.qr.pack(pady=(px(10), px(10)))
-        ttk.Label(body, text=f"or open {relay.split('://')[-1]} and enter:", foreground=FG_DIM,
-                  font=(FONT, 9)).pack()
-        win.code = tk.Label(body, font=("Consolas", 26, "bold"), bg=BG, fg=FG)
+        import webbrowser
+        line = tk.Frame(body, bg=BG)
+        line.pack()
+        tk.Label(line, text="or open ", font=(FONT, 9), bg=BG, fg=FG_DIM).pack(side="left")
+        link = tk.Label(line, text=relay.split("://")[-1], font=(FONT, 9, "underline"), bg=BG,
+                        fg="#4ca0e8", cursor="hand2")
+        link.pack(side="left")
+        link.bind("<Button-1>", lambda e: webbrowser.open(relay))
+        tk.Label(line, text=" and enter:", font=(FONT, 9), bg=BG, fg=FG_DIM).pack(side="left")
+        win.code = tk.Label(body, font=("Consolas", 26, "bold"), bg=BG, fg=FG, cursor="hand2")
         win.code.pack(pady=(px(4), 0))
+        copy_btn = ttk.Button(body, text="Copy Code")
+        copy_btn.pack(pady=(px(2), px(4)))
+
+        def copy_code(_e=None):
+            self.clipboard_clear()
+            self.clipboard_append(win.code.cget("text"))
+            copy_btn.configure(text="Copied ✓")
+            win.after(1500, lambda: copy_btn.winfo_exists() and copy_btn.configure(text="Copy Code"))
+
+        copy_btn.configure(command=copy_code)
+        win.code.bind("<Button-1>", copy_code)
         win.timer = ttk.Label(body, foreground=FG_DIM, font=(FONT, 8))
         win.timer.pack()
         win.status = tk.Label(body, font=(FONT, 10), bg=BG, fg=FG, wraplength=px(380), justify="center")
@@ -4755,7 +5524,7 @@ class App(tk.Tk):
         ttk.Button(btns, text="Approve", style="Accent.TButton",
                    command=lambda: self.answer_pair(True)).pack(side="left")
         ttk.Label(body, text="Never show this code on a stream or to anyone. New devices start as View "
-                             "only; give one Control in Devices.", foreground=FG_DIM, font=(FONT, 8),
+                             "only; change in Settings.", foreground=FG_DIM, font=(FONT, 8),
                   wraplength=px(380), justify="center").pack(side="bottom", pady=(px(14), 0))
 
         def close():
@@ -4856,6 +5625,7 @@ class App(tk.Tk):
     # -------------------------------------------------------------- devices
     def remote_devices(self):
         """Settings → Remote → Devices: every paired device, its role, and Revoke."""
+        import webbrowser
         old = getattr(self, "devices_win", None)
         if old and old.winfo_exists():
             old.lift()
@@ -4916,7 +5686,12 @@ class App(tk.Tk):
                 info = f"Paired {when}" + (f" · used {fmt_dur(time.time() - seen)} ago" if seen else "")
                 cell = ttk.Frame(body)
                 cell.grid(row=i, column=0, sticky="w", pady=(px(14), 0))
-                ttk.Label(cell, text=d["name"], font=(FONT, 10, "bold")).pack(anchor="w")
+                # the name opens the Remote page (on a paired browser it goes straight to the dashboard)
+                name = tk.Label(cell, text=d["name"], font=(FONT, 10, "bold", "underline"), bg=BG,
+                                fg="#4ca0e8", cursor="hand2")
+                name.pack(anchor="w")
+                name.bind("<Button-1>", lambda e: webbrowser.open(
+                    (self.cfg["web"].get("relay") or REMOTE_RELAY).rstrip("/")))
                 ttk.Label(cell, text=info, foreground=FG_DIM, font=(FONT, 8)).pack(anchor="w")
                 role = tk.StringVar(value=d["role"])
                 for col, (text, value) in enumerate((("View only", "view"), ("Control", "control")), start=1):
