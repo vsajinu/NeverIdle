@@ -4394,12 +4394,8 @@ class App(tk.Tk):
             menu.add_command("Show All Accounts", lambda: self.set_log_account(None))
         menu.tk_popup(event.x_root, event.y_root)
 
-    def clear_logs(self, confirm=True, source=None):
-        """Delete every activity event (the saved history too)."""
-        if confirm and not messagebox.askyesno(
-                APP_TITLE, "Clear all activity logs?\n\nThis deletes the saved history too - "
-                           "export it first if you want to keep it.", parent=self):
-            return
+    def clear_logs(self, source=None):
+        """Clear activity and saved history immediately."""
         self.activity.clear()
         self.render_log()
         self.write_log("Activity log cleared" + (f" from {source}." if source else "."))
@@ -4650,17 +4646,17 @@ class App(tk.Tk):
         v["session"] = ((fmt_dur(time.time() - self.session_started), "since you pressed start")
                         if self.session_started else ("Idle", "press start to begin"))
         in_now = sum(1 for r in rows if r[2] is not None)
-        v["play"] = (fmt_dur(tot["play"]), f"all accounts  ·  {in_now} in game now")
+        v["play"] = (fmt_dur(tot["play"]), f"{in_now} in game")
         v["ok"] = (str(tot["ok"]), "back in game after a disconnect")
         v["fail"] = (str(tot["fail"]), "attempts that didn't get back in")
         v["uptime"] = (fmt_pct(tot["up"], tot["expected"]), "in game while auto-rejoin was on")
         last = max((r for r in rows if r[4]), key=lambda r: r[4], default=None)
         v["last"] = ((fmt_ago(last[4]), self.shown_name(last[0]["name"])) if last
-                     else ("never", "no disconnects yet"))
+                     else ("never", ""))
         best = max(rows, key=lambda r: max(r[3], r[2] or 0), default=None)
         best_s = max(best[3], best[2] or 0) if best else 0
         v["longest"] = ((fmt_dur(best_s), self.shown_name(best[0]["name"])) if best_s
-                        else ("—", "no sessions yet"))
+                        else ("—", ""))
         v["rec"] = ((fmt_dur(tot["rec"] / tot["ok"], seconds=True), "disconnect → back in game")
                     if tot["ok"] else ("—", "no rejoins yet"))
         per = []
@@ -4773,77 +4769,34 @@ class App(tk.Tk):
         win.title("Discord")
         win.resizable(False, False)
         win.transient(self)
-        body = ttk.Frame(win, padding=px(18))
+        body = ttk.Frame(win, padding=px(16))
         body.pack(fill="both", expand=True)
         d = self.cfg["discord"]
-        wrap = px(470)
 
-        head = tk.Frame(body, bg=BG)
-        head.pack(fill="x")
-        try:
-            win.logo = discord_image(px(30), "#5865F2") if _PILImage else None
-        except Exception:
-            win.logo = None
-        if win.logo:
-            tk.Label(head, image=win.logo, bg=BG).pack(side="left", padx=(0, px(10)))
-        titles = tk.Frame(head, bg=BG)
-        titles.pack(side="left")
-        tk.Label(titles, text="Discord", bg=BG, fg=FG, font=(FONT, 15)).pack(anchor="w")
-        tk.Label(titles, text="Your status on Discord, and alerts in a channel you pick.", bg=BG,
-                 fg=FG_DIM, font=(FONT, 9)).pack(anchor="w")
+        def check(parent, label, data, key):
+            value = tk.BooleanVar(value=data[key])
 
-        def section(title):
-            tk.Label(body, text=title, bg=BG, fg=FG, font=(FONT, 9)).pack(
-                anchor="w", pady=(px(16), px(4)))
-            outer, inner = make_card(body)
-            outer.pack(fill="x")
-            box = tk.Frame(inner, bg=CARD)
-            box.pack(fill="x", padx=px(12), pady=px(10))
-            return box
+            def save_check():
+                with self.lock:
+                    data[key] = value.get()
+                self.persist()
 
-        def check(parent, text, hint, is_on, flip, enabled=True):
-            row = tk.Frame(parent, bg=CARD)
-            row.pack(fill="x", pady=px(3))
-            lbl = tk.Label(row, text="  " + text, font=(FONT, 10), bg=CARD, fg=FG if enabled else FG_DIM,
-                           compound="left", cursor="hand2" if enabled else "",
-                           image=self.box_on if is_on() else self.box_off)
-            lbl.pack(anchor="w")
-            tk.Label(row, text=hint, bg=CARD, fg=FG_DIM, font=(FONT, 8), wraplength=wrap,
-                     justify="left").pack(anchor="w", padx=(px(26), 0))
-            if enabled:
-                def clicked(_e=None):
-                    flip()
-                    lbl.configure(image=self.box_on if is_on() else self.box_off)
-                lbl.bind("<Button-1>", clicked)
+            return ttk.Checkbutton(parent, text=label, variable=value, command=save_check)
 
-        def hint(parent, text, **kw):
-            tk.Label(parent, text=text, bg=CARD, fg=FG_DIM, font=(FONT, 8), wraplength=wrap,
-                     justify="left").pack(anchor="w", **kw)
+        presence = check(body, "Show NeverIdle on Discord", d, "presence")
+        presence.pack(anchor="w")
+        if not DISCORD_APP_ID:
+            presence.state(["disabled"])
 
-        # ---- status on the profile
-        box = section("STATUS")
-
-        def flip_presence():
-            with self.lock:
-                d["presence"] = not d["presence"]
-            self.persist()
-
-        check(box, "Show NeverIdle On My Discord Profile",
-              "Shows the game you're playing, how many accounts are running and for how long, "
-              "with a Get NeverIdle button. Needs the Discord app "
-              "open on this PC." + ("" if DISCORD_APP_ID else "  (Not available in this version yet.)"),
-              lambda: d["presence"], flip_presence, enabled=bool(DISCORD_APP_ID))
-
-        # ---- webhook alerts
-        box = section("ALERTS IN A CHANNEL")
-        tk.Label(box, text="Webhook URL", bg=CARD, fg=FG, font=(FONT, 10)).pack(anchor="w")
-        hint(box, "In Discord: the channel's Edit Channel → Integrations → Webhooks → New Webhook → "
-                  "Copy Webhook URL. Kept encrypted on this PC.")
-        row = tk.Frame(box, bg=CARD)
-        row.pack(fill="x", pady=(px(6), 0))
-        url = ttk.Entry(row, width=46)
-        url.pack(side="left", fill="x", expand=True)
-        status = self.discord_status = tk.Label(box, text="", bg=CARD, fg=FG_DIM, font=(FONT, 8))
+        tools = ttk.Frame(body)
+        tools.pack(fill="x", pady=(px(14), 0))
+        ttk.Label(tools, text="Webhook URL").pack(side="left")
+        row = ttk.Frame(tools)
+        row.pack(side="right", padx=(px(16), 0))
+        url = ttk.Entry(body, width=60)
+        url.pack(fill="x", pady=(px(6), 0), ipady=px(2))
+        status = self.discord_status = tk.Label(body, text="", bg=BG, fg=FG_DIM, font=(FONT, 9),
+                                                wraplength=px(400), justify="left")
 
         def shown_saved():
             url.delete(0, "end")
@@ -4856,14 +4809,13 @@ class App(tk.Tk):
             if text.startswith("Saved ✓"):
                 return
             if not WEBHOOK_RE.fullmatch(text):
-                status.configure(text="That isn't a Discord webhook URL (it starts with "
-                                      "https://discord.com/api/webhooks/).", fg=PINK)
+                status.configure(text="Invalid webhook URL.", fg=PINK)
                 return
             with self.lock:
                 d["webhook"] = encrypt_cookie(text)
             self.persist()
             shown_saved()
-            status.configure(text="Saved. Click Send Test to check it.", fg=GREEN)
+            status.configure(text="Saved.", fg=GREEN)
 
         def test():
             if not d["webhook"]:
@@ -4900,21 +4852,19 @@ class App(tk.Tk):
         status.pack(anchor="w", pady=(px(4), 0))
         shown_saved()
 
-        tk.Frame(box, bg=ROW_ALT, height=1).pack(fill="x", pady=(px(10), px(8)))
-        tk.Label(box, text="Ping Me", bg=CARD, fg=FG, font=(FONT, 10)).pack(anchor="w")
-        hint(box, "Your Discord user ID (right-click your name → Copy User ID), or a role as &ID. "
-                  "Problems marked (ping) mention it. Leave empty for no ping.")
-        mention = ttk.Entry(box, width=30)
+        ping_row = ttk.Frame(body)
+        ping_row.pack(fill="x", pady=(px(6), 0))
+        ttk.Label(ping_row, text="Ping (User ID or &Role ID)").pack(side="left")
+        mention = ttk.Entry(ping_row, width=24)
         mention.insert(0, d["mention"])
-        mention.pack(anchor="w", pady=(px(6), 0))
-        m_note = tk.Label(box, text="", bg=CARD, fg=FG_DIM, font=(FONT, 8))
-        m_note.pack(anchor="w")
+        mention.pack(side="right", padx=(px(16), 0), ipady=px(2))
+        m_note = tk.Label(body, text="", bg=BG, fg=FG_DIM, font=(FONT, 9))
+        m_note.pack(anchor="e")
 
         def save_mention(_e=None):
             text = mention.get().strip()
             if text and not mention_text(text)[0]:
-                m_note.configure(text="That isn't an ID: it's a long number, like 123456789012345678.",
-                                 fg=PINK)
+                m_note.configure(text="Invalid ID.", fg=PINK)
                 return
             if text != d["mention"]:
                 with self.lock:
@@ -4925,14 +4875,13 @@ class App(tk.Tk):
         mention.bind("<FocusOut>", save_mention)
         mention.bind("<Return>", save_mention)
 
-        # ---- which alerts
-        box = section("SEND AN ALERT WHEN")
-        for kind, (label, why, _color, _default, ping) in ALERT_KINDS.items():
-            def flip(k=kind):
-                with self.lock:
-                    d["events"][k] = not d["events"][k]
-                self.persist()
-            check(box, label + ("  (ping)" if ping else ""), why, lambda k=kind: d["events"][k], flip)
+        ttk.Label(body, text="Alerts").pack(anchor="w", pady=(px(6), 0))
+        alerts = ttk.Frame(body)
+        alerts.pack(fill="x")
+        alerts.columnconfigure(0, weight=1)
+        for i, (kind, (label, _hint, _color, _default, ping)) in enumerate(ALERT_KINDS.items()):
+            option = check(alerts, label + (" (ping)" if ping else ""), d["events"], kind)
+            option.grid(row=i // 2, column=i % 2, sticky="w", pady=(px(6), 0))
 
         foot = ttk.Frame(body)
         foot.pack(fill="x", pady=(px(14), 0))
@@ -4985,10 +4934,6 @@ class App(tk.Tk):
             reset_btn.pack_forget()
             if tab == "stats":
                 reset_btn.pack(side="right", padx=(0, px(8)))
-            note.configure(text="Uptime = time in game while auto-rejoin was on. Saved on this PC."
-                           if tab == "stats" else
-                           "Live, every 2 seconds. CPU is a share of the whole PC, like Task Manager. "
-                           "Commit = memory set aside for it.")
 
         content = tk.Frame(body, bg=BG)
         content.pack(fill="both", expand=True)
@@ -5014,16 +4959,20 @@ class App(tk.Tk):
         def card_grid(parent, spec, per_row, spark=()):
             """Summary cards: value, label, subtitle, and a small history line for keys in spark."""
             grid = tk.Frame(parent, bg=BG)
-            grid.pack(fill="x", pady=(px(10), px(4)))
+            grid.pack(fill="x", pady=(0, px(10)))
             cards = {}
             for n, (key, label, color) in enumerate(spec):
                 outer, inner = make_card(grid)
                 outer.grid(row=n // per_row, column=n % per_row, sticky="nsew", padx=px(4), pady=px(4))
                 value = tk.Label(inner, text="—", bg=CARD, fg=color, font=(FONT, 17), anchor="w")
                 value.pack(fill="x", padx=px(10), pady=(px(6), 0))
-                tk.Label(inner, text=label, bg=CARD, fg=FG, font=(FONT, 9), anchor="w").pack(fill="x", padx=px(10))
-                sub = tk.Label(inner, text="", bg=CARD, fg=FG_DIM, font=(FONT, 8), anchor="w")
-                sub.pack(fill="x", padx=px(10), pady=(0, px(6) if key not in spark else 0))
+                detail = key in ("play", "last", "longest", "clients", "cpu", "mem", "gpu", "io")
+                tk.Label(inner, text=label, bg=CARD, fg=FG, font=(FONT, 9), anchor="w").pack(
+                    fill="x", padx=px(10), pady=(0, 0 if detail else px(6)))
+                sub = None
+                if detail:
+                    sub = tk.Label(inner, text="", bg=CARD, fg=FG_DIM, font=(FONT, 8), anchor="w")
+                    sub.pack(fill="x", padx=px(10), pady=(0, px(6) if key not in spark else 0))
                 line = None
                 if key in spark:
                     line = tk.Canvas(inner, height=px(26), bg=CARD, highlightthickness=0, bd=0)
@@ -5053,14 +5002,7 @@ class App(tk.Tk):
 
         # ---- Statistics tab
         sp = pages["stats"]
-        head = tk.Frame(sp, bg=BG)
-        head.pack(fill="x")
-        tk.Label(head, text="STATISTICS", bg=BG, fg=FG, font=(FONT, 11)).pack(side="left")
-        tk.Label(head, text="today, since midnight  ·  longest session and last disconnect: all time",
-                 bg=BG, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
         stat_cards = card_grid(sp, [(k, label, colors[c]) for k, label, c in self.STATS_LABELS], 4)
-        tk.Label(sp, text="PER ACCOUNT", bg=BG, fg=FG, font=(FONT, 9)).pack(
-            anchor="w", pady=(px(10), px(4)))
         stat_tree = table(sp, [("name", "Username", 150, "w"), ("session", "Session", 80, "center"),
                                ("play", "Today", 80, "center"), ("ok", "Rejoins", 70, "center"),
                                ("fail", "Failed", 65, "center"), ("uptime", "Uptime", 70, "center"),
@@ -5069,19 +5011,10 @@ class App(tk.Tk):
 
         # ---- Monitor tab
         mp = pages["monitor"]
-        head = tk.Frame(mp, bg=BG)
-        head.pack(fill="x")
-        tk.Label(head, text="MONITOR", bg=BG, fg=FG, font=(FONT, 11)).pack(side="left")
-        running = tk.Label(head, text="", bg=BG, fg=GREEN, font=(FONT, 9))
-        running.pack(side="left", padx=(px(10), 0))
-        tk.Label(head, text="every Roblox window on this PC  ·  lines: the last 3 minutes",
-                 bg=BG, fg=FG_DIM, font=(FONT, 8)).pack(side="left", padx=(px(10), 0))
         mon_cards = card_grid(mp, [("clients", "Roblox Windows", FG), ("cpu", "CPU, All Clients", FG),
                                    ("mem", "Memory, All Clients", CYAN), ("commit", "Commit, All Clients", YELLOW),
                                    ("gpu", "GPU, All Clients", GREEN), ("io", "Read + Write", PINK)],
                               3, spark=("cpu", "mem", "gpu", "io"))
-        tk.Label(mp, text="PER CLIENT", bg=BG, fg=FG, font=(FONT, 9)).pack(
-            anchor="w", pady=(px(10), px(4)))
         mon_cols = [("account", "Account", 150, "w"), ("state", "State", 90, "center"),
                     ("pid", "PID", 65, "center"), ("cpu", "CPU", 60, "e"), ("mem", "Memory", 80, "e"),
                     ("commit", "Commit", 80, "e"), ("gpu", "GPU", 55, "e"), ("vram", "GPU Mem", 80, "e"),
@@ -5091,8 +5024,6 @@ class App(tk.Tk):
         # ---- footer
         foot = ttk.Frame(body)
         foot.pack(fill="x", pady=(px(12), 0))
-        note = ttk.Label(foot, foreground=FG_DIM, font=(FONT, 8))
-        note.pack(side="left")
         ttk.Button(foot, text="Done", command=win.destroy).pack(side="right")
 
         def reset():
@@ -5122,7 +5053,8 @@ class App(tk.Tk):
             summary, per_account = self.stats_summary()
             for key, (text, sub) in summary.items():
                 stat_cards[key][0].configure(text=text)
-                stat_cards[key][1].configure(text=sub)
+                if stat_cards[key][1] is not None:
+                    stat_cards[key][1].configure(text=sub)
             stat_tree.delete(*stat_tree.get_children())
             for n, row in enumerate(per_account):
                 tags = ["good" if row["in_game"] else "idle"] + (["alt"] if n % 2 else [])
@@ -5131,7 +5063,6 @@ class App(tk.Tk):
         def refresh_monitor():
             snap = monitor.latest()
             if not snap:
-                running.configure(text="measuring…")
                 return
             t, hist = snap["totals"], monitor.history()
             owner = {}
@@ -5140,21 +5071,20 @@ class App(tk.Tk):
                 if pid:
                     owner[pid] = self.shown_name(a["name"])
             n = t["clients"]
-            running.configure(text=f"● {n} running" if n else "○ none running",
-                              fg=GREEN if n else FG_DIM)
             gb = t["pc_total"] / 1024 ** 3
-            vals = {"clients": (str(n), f"{len(owner)} of them NeverIdle's accounts" if n else "no Roblox open"),
-                    "cpu": (fmt_cpu(t["cpu"]), f"whole PC: {t['pc_cpu']:.0f}%"),
-                    "mem": (fmt_bytes(t["mem"]), f"PC: {t['pc_mem']:.0f}% of {gb:.0f} GB in use"),
-                    "commit": (fmt_bytes(t["commit"]), "set aside, incl. paged out"),
-                    "gpu": ((f"{t['gpu']:.0f}%", f"{fmt_bytes(t['vram'])} video memory") if t["has_gpu"]
-                            else ("—", "Windows doesn't report it here")),
+            vals = {"clients": (str(n), f"{len(owner)} managed" if n else ""),
+                    "cpu": (fmt_cpu(t["cpu"]), f"PC  {t['pc_cpu']:.0f}%"),
+                    "mem": (fmt_bytes(t["mem"]), f"PC  {t['pc_mem']:.0f}% of {gb:.0f} GB"),
+                    "commit": (fmt_bytes(t["commit"]), ""),
+                    "gpu": ((f"{t['gpu']:.0f}%", f"VRAM  {fmt_bytes(t['vram'])}") if t["has_gpu"]
+                            else ("—", "")),
                     "io": (fmt_bytes(t["io"], rate=True),
-                           f"read {fmt_bytes(t['read'], True)}  ·  write {fmt_bytes(t['write'], True)}")}
+                           f"Read {fmt_bytes(t['read'], True)}  ·  Write {fmt_bytes(t['write'], True)}")}
             for key, (text, sub) in vals.items():
                 value, sub_lbl, line, color = mon_cards[key]
                 value.configure(text=text)
-                sub_lbl.configure(text=sub)
+                if sub_lbl is not None:
+                    sub_lbl.configure(text=sub)
                 if line is not None:
                     spark(line, [h[key] for h in hist], color, top=100 if key in ("cpu", "gpu") else None)
             mon_tree.delete(*mon_tree.get_children())
@@ -5374,81 +5304,64 @@ class App(tk.Tk):
         body = ttk.Frame(win, padding=px(16))
         body.pack(fill="both", expand=True)
 
-        def row(r, label, hint, var, lo, hi, save):
-            ttk.Label(body, text=label).grid(row=r * 2, column=0, sticky="w", pady=(px(8) if r else 0, 0))
+        def row(r, label, var, lo, hi, save):
+            ttk.Label(body, text=label).grid(row=r, column=0, sticky="w", pady=(px(14) if r else 0, 0))
             sb = ttk.Spinbox(body, from_=lo, to=hi, width=6, textvariable=var, command=save)
-            sb.grid(row=r * 2, column=1, sticky="e", padx=(px(16), 0), pady=(px(8) if r else 0, 0))
+            sb.grid(row=r, column=1, sticky="e", padx=(px(16), 0), pady=(px(14) if r else 0, 0))
             sb.bind("<FocusOut>", lambda e: save())
             sb.bind("<Return>", lambda e: save())
-            ttk.Label(body, text=hint, foreground=FG_DIM, font=(FONT, 8)).grid(
-                row=r * 2 + 1, column=0, columnspan=2, sticky="w")
 
-        row(0, "Check Every (seconds)", "How often auto-rejoin checks each window.",
-            self.interval, 5, 300, self.save_interval)
-        row(1, "Launch Gap (seconds)", f"Time from one account's launch to the next "
-                                          f"({MIN_LAUNCH_GAP} minimum).",
-            self.delay, MIN_LAUNCH_GAP, 120, self.save_delay)
+        row(0, "Check Interval (seconds)", self.interval, 5, 300, self.save_interval)
+        row(1, "Launch Gap (seconds)", self.delay, MIN_LAUNCH_GAP, 120, self.save_delay)
 
-        ttk.Label(body, text="Roblox Version").grid(row=4, column=0, sticky="w", pady=(px(8), 0))
+        ttk.Label(body, text="Roblox Version").grid(row=2, column=0, sticky="w", pady=(px(14), 0))
         ver = tk.StringVar(value=self.cfg["settings"].get("roblox_version", "newest"))
         pick = ttk.Frame(body)
-        pick.grid(row=4, column=1, sticky="e", padx=(px(16), 0), pady=(px(8), 0))
+        pick.grid(row=2, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
         for text, value in (("Newest", "newest"), ("Previous", "previous")):
             ttk.Radiobutton(pick, text=text, variable=ver, value=value,
                             command=lambda: self.set_roblox_version(ver.get())).pack(side="left", padx=(px(6), 0))
-        ttk.Label(body, text="Previous runs the version before the newest, for every account.",
-                  foreground=FG_DIM, font=(FONT, 8)).grid(row=5, column=0, columnspan=2, sticky="w")
-
-        ttk.Label(body, text="Close Button").grid(row=6, column=0, sticky="w", pady=(px(8), 0))
-        to_tray = tk.BooleanVar(value=bool(self.cfg["settings"].get("close_to_tray")))
-        pick = ttk.Frame(body)
-        pick.grid(row=6, column=1, sticky="e", padx=(px(16), 0), pady=(px(8), 0))
-        for text, value in (("Tray", True), ("Quit", False)):
-            ttk.Radiobutton(pick, text=text, variable=to_tray, value=value,
-                            command=lambda: self.set_close_to_tray(to_tray.get())).pack(side="left", padx=(px(6), 0))
-        ttk.Label(body, text="Tray keeps NeverIdle running behind its tray icon; Quit closes it fully.",
-                  foreground=FG_DIM, font=(FONT, 8)).grid(row=7, column=0, columnspan=2, sticky="w")
 
         def close():
             self.save_interval()
             self.save_delay()
             win.destroy()
 
-        ttk.Label(body, text="Remote").grid(row=8, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Label(body, text="Remote").grid(row=3, column=0, sticky="w", pady=(px(14), 0))
         links = ttk.Frame(body)
-        links.grid(row=8, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
+        links.grid(row=3, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
         ttk.Button(links, text="Devices", command=self.remote_devices).pack(side="left", padx=(0, px(6)))
         ttk.Button(links, text="Pair Device", command=self.pair_device).pack(side="left")
-        ttk.Label(body, text="Watch and control it from your phone, anywhere. End-to-end encrypted.",
-                  foreground=FG_DIM, font=(FONT, 8)).grid(row=9, column=0, columnspan=2, sticky="w")
 
-        def check_row(r, text, hint, is_on, flip):
-            lbl = tk.Label(body, text=text, font=(FONT, 9), bg=BG, fg=FG, compound="left", cursor="hand2",
-                           image=self.box_on if is_on() else self.box_off)
-            lbl.grid(row=r, column=0, columnspan=2, sticky="w", pady=(px(10), 0))
-            ttk.Label(body, text=hint, foreground=FG_DIM, font=(FONT, 8)).grid(
-                row=r + 1, column=0, columnspan=2, sticky="w")
+        def check_row(r, text, is_on, flip):
+            value = tk.BooleanVar(value=is_on())
 
-            def clicked(_e=None):
+            def clicked():
                 flip()
-                lbl.configure(image=self.box_on if is_on() else self.box_off)
-            lbl.bind("<Button-1>", clicked)
+                value.set(is_on())
 
-        check_row(12, "  Start With Windows", "Opens NeverIdle (minimized) when you log in to Windows.",
-                  startup_enabled, lambda: self.set_startup(not startup_enabled()))
-        check_row(14, "  Start Rejoining When NeverIdle Opens",
-                  "Presses start for you, so it keeps going on its own after a restart.",
+            ttk.Checkbutton(body, text=text, variable=value, command=clicked).grid(
+                row=r, column=0, columnspan=2, sticky="w", pady=(px(14), 0))
+
+        check_row(4, "Start With Windows", startup_enabled, lambda: self.set_startup(not startup_enabled()))
+        check_row(5, "Auto-Rejoin on Startup",
                   lambda: self.cfg["settings"].get("auto_start", False), self.flip_auto_start)
 
-        ttk.Label(body, text="Setup Wizard").grid(row=16, column=0, sticky="w", pady=(px(14), 0))
+        ttk.Label(body, text="Setup Wizard").grid(row=6, column=0, sticky="w", pady=(px(14), 0))
         ttk.Button(body, text="Run Again", command=lambda: (close(), self.open_wizard())).grid(
-            row=16, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
-        ttk.Label(body, text="Walks you through adding accounts and these options.",
-                  foreground=FG_DIM, font=(FONT, 8)).grid(row=17, column=0, columnspan=2, sticky="w")
+            row=6, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
 
-        ttk.Label(body, text=f"{APP_TITLE} v{APP_VERSION}", foreground=FG_DIM, font=(FONT, 8)).grid(
-            row=18, column=0, sticky="sw", pady=(px(16), 0))
-        ttk.Button(body, text="Done", command=close).grid(row=18, column=0, columnspan=2,
+        close_options = ttk.Frame(body)
+        close_options.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(px(16), 0))
+        ttk.Label(close_options, text="Close Settings").pack(anchor="w")
+        tk.Frame(close_options, bg=ROW_ALT, height=px(1)).pack(fill="x", pady=px(10))
+        to_tray = tk.BooleanVar(value=bool(self.cfg["settings"].get("close_to_tray")))
+        for text, value in (("Minimize to Tray", True), ("Exit App", False)):
+            ttk.Radiobutton(close_options, text=text, variable=to_tray, value=value,
+                            command=lambda: self.set_close_to_tray(to_tray.get())).pack(
+                                anchor="w", pady=(0 if value else px(10), 0))
+
+        ttk.Button(body, text="Done", command=close).grid(row=8, column=0, columnspan=2,
                                                           sticky="e", pady=(px(16), 0))
         win.protocol("WM_DELETE_WINDOW", close)
         win.bind("<Escape>", lambda e: close())
@@ -5644,10 +5557,8 @@ class App(tk.Tk):
     def set_running(self, running):
         self.start_btn.configure(state="disabled" if running else "normal")
         self.stop_btn.configure(state="normal" if running else "disabled")
-        secs = self.get_settings()["check_interval_sec"]
         if running:
-            self.bar.configure(fg=FG, text=f"LIVE  ·  scanning every {secs}s for crashes, disconnects, "
-                                           "error codes, frozen windows & home-screen idlers")
+            self.bar.configure(fg=FG, text="Live")
             self.pulse()
         else:
             self.bar.configure(fg=FG_DIM, text="Idle")
@@ -5786,7 +5697,7 @@ class App(tk.Tk):
                 self.write_log(f"Rejoin all pressed on {who}.")
                 self.rejoin_ids(ids)
         elif cmd == "clear_logs":
-            self.clear_logs(confirm=False, source=who)
+            self.clear_logs(source=who)
         elif cmd == "close_all":
             self.write_log(f"Close all pressed on {who}.", level="warning")
             if _roblox_procs() or self.engine:
