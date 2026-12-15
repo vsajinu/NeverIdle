@@ -2,14 +2,13 @@
 
 Serves the Remote page and passes messages between NeverIdle on a PC and the phones paired
 with it. Everything a PC and its phones say to each other is end-to-end encrypted with a
-key per phone, agreed at pairing (ECDH P-256, commit-then-reveal, a 6-digit check code the
-user compares, and Approve on the PC). This server can't read or change any of it: it only
+key per phone, agreed using ECDH P-256 and a one-time code. The relay only
 sees which room a connection is in, and how much traffic passes. It stores nothing.
 
 Rooms: the PC proves it owns a room with a secret token; the room's name is
 sha256(token)[:32], so nothing has to be stored here.
 Pairing: the PC opens an 8-character code for 120 s; the first phone that enters it is
-put through to that PC (then the code is gone), and the PC asks its user to approve.
+connected to that PC. The PC verifies a client proof before saving the device.
 
 Run:  pip install aiohttp  then  python relay.py   (PORT env var, default 8080)
 It must be served over https (phones need it): Render does that for you, see README.md.
@@ -30,7 +29,18 @@ ICON = HERE / "icon.png"
 ROOM_RE = re.compile(r"[0-9a-f]{32}")
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_RE = re.compile(f"[{CODE_ALPHABET}]{{8}}")
+LOOKUP_RE = re.compile(r"[0-9A-F]{64}")
 PAIR_SECONDS = 120
+
+
+def pairing_lookup(value):
+    # Older clients send the code itself. New clients send only a lookup digest.
+    if CODE_RE.fullmatch(value):
+        return hashlib.sha256(value.encode()).hexdigest().upper()
+    return value
+
+
+
 MAX_ROOMS = 5000
 MAX_PHONES = 16             # phones open at once in one room
 MAX_FROM_PHONE = 16 * 1024  # a phone only sends small requests
@@ -118,9 +128,9 @@ async def pc_session(ws, name, room):
             if phone is not None and isinstance(d, str) and FRAME_RE.fullmatch(d):
                 await send(phone, d)
         elif "pair_open" in m:  # {"pair_open": "ABCD2345"}
-            code = str(m["pair_open"])
+            code = pairing_lookup(str(m["pair_open"]))
             close_code(room)
-            if CODE_RE.fullmatch(code) and code not in codes:
+            if LOOKUP_RE.fullmatch(code) and code not in codes:
                 room.code = code
                 codes[code] = (name, time.time() + PAIR_SECONDS)
                 await send(ws, '{"sys":"pair_open","ok":true}')
@@ -152,7 +162,7 @@ async def phone_session(ws, room, cid):
 
 async def ws_handler(request):
     role = request.query.get("role", "phone")
-    code = request.query.get("pair", "").upper()
+    code = pairing_lookup(request.query.get("pair", "").upper())
     name = request.query.get("room", "")
     if role == "pc":
         token = request.headers.get("Authorization", "").removeprefix("Bearer ").strip()
@@ -169,7 +179,7 @@ async def ws_handler(request):
         error = None
         if not allow_pair_try(client_ip(request)):
             error = "Too many tries. Wait a few minutes, then try again."
-        elif not CODE_RE.fullmatch(code) or not found or found[1] < time.time():
+        elif not LOOKUP_RE.fullmatch(code) or not found or found[1] < time.time():
             error = "That code didn't work. Codes last 2 minutes: make a new one on the PC."
         elif found[0] not in rooms or rooms[found[0]].pc is None:
             error = "The PC went offline. Try again."
@@ -436,7 +446,6 @@ PAGE = r"""<!DOCTYPE html>
     <ol class="steps">
       <li><span>Open Settings → Pair Device in NeverIdle.</span></li>
       <li><span>Scan the QR code or enter the code below.</span></li>
-      <li><span>Approve on your PC only if both numbers match.</span></li>
     </ol>
     <div class="codebox" id="pcode"><input aria-label="Character 1" maxlength="8" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"><input aria-label="Character 2" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 3" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 4" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><span class="dash">–</span><input aria-label="Character 5" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 6" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 7" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"><input aria-label="Character 8" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
     <div class="asname">Device name <b id="pshown"></b><button class="linkbtn" id="rename">Rename</button></div>
@@ -500,10 +509,8 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':
 let since = 0, boot = '', cleared = '', failed = 0, logs = [], query = '', who = '*';
 
 // ---- Pairing and the encrypted link ----
-// Pairing: an ECDH P-256 key exchange with the PC through the relay. The phone commits to its
-// key before it sees the PC's, so a relay in the middle can't pick keys that give both sides the
-// same 6-digit check code; the user compares it and clicks Approve on the PC. Each paired device
-// gets its own AES-256-GCM key. The relay passes along only what it can't read.
+// The desktop verifies a one-time code proof before issuing a view-only key.
+// Older desktops still require a manual number comparison.
 const te = new TextEncoder(), td = new TextDecoder();
 const b64e = u8 => { let s = ''; for (const c of u8) s += String.fromCharCode(c);
                      return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
@@ -599,7 +606,8 @@ async function startPair() {
   const kp = await crypto.subtle.generateKey({name: 'ECDH', namedCurve: 'P-256'}, false, ['deriveBits']);
   const myPub = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
   const myNonce = crypto.getRandomValues(new Uint8Array(16));
-  const sock = pairWs = new WebSocket(wsBase + 'pair=' + code);
+  const lookup = Array.from(await sha(te.encode(code)), b => b.toString(16).padStart(2, '0')).join('');
+  const sock = pairWs = new WebSocket(wsBase + 'pair=' + lookup);
   let pc = null, over = false;
   const fail = msg => { if (over) return; over = true; pstat(esc(msg), true); updateGo(); try { sock.close(); } catch (e) {} };
   const sendP = o => sock.send('p.' + b64e(te.encode(JSON.stringify(o))));
@@ -618,12 +626,15 @@ async function startPair() {
     try {
       if (m.t === 'pc' && !pc) {
         pc = m;
-        sendP({t: 'reveal', pub: b64e(myPub), nonce: b64e(myNonce)});
         const pcPub = b64d(m.pub);
         const pcKey = await crypto.subtle.importKey('raw', pcPub, {name: 'ECDH', namedCurve: 'P-256'}, false, []);
         const shared = new Uint8Array(await crypto.subtle.deriveBits({name: 'ECDH', public: pcKey}, kp.privateKey, 256));
         const salt = await sha(cat(te.encode('neveridle-pair|' + code), myPub, pcPub, myNonce, b64d(m.nonce)));
         pc.key = await hkdf(shared, salt, 'neveridle device key', 32);
+        const proofKey = await crypto.subtle.importKey('raw', pc.key, {name:'HMAC', hash:'SHA-256'}, false, ['sign']);
+        const proof = await crypto.subtle.sign('HMAC', proofKey, te.encode('neveridle pair client'));
+        sendP({t:'reveal', pub:b64e(myPub), nonce:b64e(myNonce), proof:b64e(new Uint8Array(proof))});
+        if (m.proof) { pstat('Connecting…'); return; }
         const c = await hkdf(shared, salt, 'neveridle check code', 4);
         const n = String((((c[0] << 24) >>> 0) + (c[1] << 16) + (c[2] << 8) + c[3]) % 1000000).padStart(6, '0');
         pstat(`Click <b>Approve</b> on your PC if it shows this check code:<div class="sas">${n.slice(0, 3)} ${n.slice(3)}</div>`);

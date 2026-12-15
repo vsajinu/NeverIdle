@@ -30,12 +30,10 @@ WebCrypto needs a secure page: `localhost` counts, a LAN address doesn't.
 
 1. Settings → Remote → **Pair Device** on the PC opens an 8-character code for 120 s
    (and a QR code for `https://<server>/#pair=CODE`; the part after `#` never reaches the server).
-2. The phone enters it on the page; the server puts it through to that PC and forgets the code.
-3. ECDH P-256, commit-then-reveal: the phone sends a hash of its key first, gets the PC's key,
-   then reveals its own, so a server in the middle can't pick keys that make both check codes match.
-4. Both screens show a 6-digit check code; the user clicks **Approve** on the PC.
-5. The PC stores the device (its own AES-256-GCM key, role View only) and proves it has the
-   same key with an HMAC; the phone keeps the key in this browser.
+2. The page and PC send a SHA-256 lookup digest to the relay. The first connection consumes the code.
+3. The browser and PC derive a device key from ECDH P-256, both nonces and the one-time code.
+4. Both sides verify an HMAC before completing pairing. The PC saves the device as **View only**.
+   Older desktop versions still ask you to compare the numbers and approve.
 
 After that the phone talks to the PC's room: `<device id>.<AES-GCM frame>`. A removed
 device gets `revoked` and goes back to the pairing screen. Roles: View only, or Control
