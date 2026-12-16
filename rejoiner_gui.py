@@ -768,6 +768,7 @@ def load_config():
             "link_code": a.get("link_code", top_code) or "",
             "enabled": a.get("enabled", True),
             "fullscreen": bool(a.get("fullscreen", False)),
+            "position": a.get("position"),
             "fps_cap": fps_cap_value(a.get("fps_cap")),
         })
     web = remote_cfg(cfg.get("web"))
@@ -1214,6 +1215,8 @@ ALERT_KINDS = {
     "failed": ("Rejoin Failed", "A rejoin didn't get back in; NeverIdle tries again later.", 0xF87171, True, True),
     "rejoined": ("Back In Game", "Rejoined after a disconnect, with how long it took.", 0x34D399, False, False),
     "joined": ("Joined A Game", "Any window getting into a game, rejoins included.", 0x60A5FA, False, False),
+    "roblox_update": ("Roblox Updated", "Roblox released a new version (checked every 10 minutes).",
+                      0xA78BFA, True, False),
 }
 
 
@@ -1227,6 +1230,8 @@ def discord_cfg(d):
     events = dict(d.get("events") or {})
     return {"presence": bool(d.get("presence", False)), "webhook": str(d.get("webhook") or ""),
             "mention": str(d.get("mention") or ""),
+            # the Roblox version last seen, so Roblox Updated fires once per update
+            "seen_version": str(d.get("seen_version") or ""),
             "events": {k: bool(events.get(k, spec[3])) for k, spec in ALERT_KINDS.items()}}
 
 
@@ -1696,7 +1701,7 @@ def kill(pid):
 # in 2025, and the in-game cap is one setting shared by every window). So a capped window is
 # paused and let go in turn, the way FPS limiter tools do it: paused most of each 1/cap s,
 # then run for roughly one frame. Account caps apply even when the window has focus.
-FPS_CAPS = (0, 5, 10, 15, 20, 30, 60)  # 0 = no cap
+FPS_CAPS = (0, 5, 10, 15, 20, 30, 45, 60)  # 0 = no cap
 FPS_RUN_SEC = 0.008                # how long it runs each cycle: it finishes the frame it was
 #                                    waiting to draw (tested: 8 ms gives one frame per cycle)
 _PROCESS_SUSPEND_RESUME = 0x0800
@@ -2996,8 +3001,8 @@ class Engine(threading.Thread):
         folder, note = launch_roblox(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")), s)
         if note:
             self.log(f"Launching {note}.", acc["name"], "info")
-        if acc.get("fullscreen") and st["uid"]:
-            fullscreen_when_ready(st["uid"])
+        if st["uid"]:
+            position_when_ready(st["uid"], acc)
 
         # Roblox often hands the launch to its tray process: the process we started exits
         # straight away and the game shows up in the tray process instead. So only accept
@@ -3234,6 +3239,34 @@ class _MONITORINFO(ctypes.Structure):
                 ("dwFlags", ctypes.c_ulong)]
 
 
+class _WindowPlacement(ctypes.Structure):
+    _fields_ = [("length", ctypes.c_uint), ("flags", ctypes.c_uint),
+                ("showCmd", ctypes.c_uint), ("minimum", ctypes.c_long * 2),
+                ("maximum", ctypes.c_long * 2), ("normal", _RECT)]
+
+
+def capture_position(hwnd, rank):
+    # WINDOWPLACEMENT retains the restored bounds even while minimized.
+    p = _WindowPlacement(length=ctypes.sizeof(_WindowPlacement))
+    if ctypes.windll.user32.GetWindowPlacement(ctypes.c_void_p(hwnd), ctypes.byref(p)):
+        r = p.normal
+        return [rank, r.left, r.top, r.right, r.bottom, int(p.showCmd == 3 or bool(p.flags & 2))]
+
+
+def deploy_position(hwnd, position):
+    _, left, top, right, bottom, maximized = position
+    u32 = ctypes.windll.user32
+    h = ctypes.c_void_p(hwnd)
+    p = _WindowPlacement(length=ctypes.sizeof(_WindowPlacement),
+                         showCmd=3 if maximized else 4,  # maximize or show without activation
+                         normal=_RECT(left, top, right, bottom))
+    p.minimum[:] = p.maximum[:] = (-1, -1)
+    if not u32.SetWindowPlacement(h, ctypes.byref(p)):
+        return False
+    # Raise back-to-front without resizing, moving or activating.
+    return bool(u32.SetWindowPos(h, None, 0, 0, 0, 0, 0x0013))
+
+
 def make_fullscreen(hwnd):
     """Fill the screen as a normal window: maximized, keeping the title bar and border,
     with the taskbar still showing (not exclusive/borderless full screen)."""
@@ -3243,9 +3276,27 @@ def make_fullscreen(hwnd):
         u32.ShowWindow(h, 3)  # SW_MAXIMIZE
 
 
-def fullscreen_when_ready(uid, timeout=180):
-    """In the background: wait for this account's game window to be in a game, then
-    maximize it. (Doing it earlier gets undone when Roblox sizes its window.)"""
+def saved_position(account):
+    pos = account.get("position")
+    if (isinstance(pos, list) and len(pos) == 6
+            and all(type(n) is int and -2**31 <= n < 2**31 for n in pos)
+            and pos[3] > pos[1] and pos[4] > pos[2]):
+        return pos
+
+
+def position_when_ready(uid, acc, timeout=180):
+    """Wait until Roblox finishes sizing this account's game window."""
+    maximized = acc.get("fullscreen", False)
+    pos = saved_position(acc)
+    if not maximized and not pos:
+        return
+
+    def apply_position(hwnd):
+        if maximized:
+            make_fullscreen(hwnd)
+        else:
+            deploy_position(hwnd, pos)
+
     def run():
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -3262,10 +3313,10 @@ def fullscreen_when_ready(uid, timeout=180):
                     continue
                 stages = STAGE_RE.findall(text)
                 if stages and stages[-1] == "UGCGame":
-                    make_fullscreen(hwnd)
+                    apply_position(hwnd)
                     time.sleep(3)  # once more, in case Roblox resized it while loading
                     if ctypes.windll.user32.IsWindow(ctypes.c_void_p(hwnd)):
-                        make_fullscreen(hwnd)
+                        apply_position(hwnd)
                     return
 
     threading.Thread(target=run, daemon=True).start()
@@ -3285,8 +3336,7 @@ def quick_launch(acc, settings):
         time.sleep(2)
     ticket = get_auth_ticket(acc["cookie"])
     _, note = launch_roblox(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")), settings)
-    if acc.get("fullscreen"):
-        fullscreen_when_ready(uid)
+    position_when_ready(uid, acc)
     return note
 
 
@@ -3392,12 +3442,15 @@ class AccountDialog(tk.Toplevel):
         self.game = GameFrame(body, acc.get("place_id"), acc.get("link_code", ""))
         self.game.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(px(16), 0))
 
-        # one line under the game: Launch Maximized on the left, FPS Cap on the right
+        modes = ttk.Frame(body)
+        modes.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(px(14), 0))
+        ttk.Label(modes, text="Positioning").pack(side="left", padx=(0, px(10)))
         self.fullscreen = tk.BooleanVar(value=acc.get("fullscreen", False))
-        ttk.Checkbutton(body, text="Launch Maximized", variable=self.fullscreen).grid(
-            row=10, column=0, sticky="w", pady=(px(14), 0))
-        fps = ttk.Frame(body)
-        fps.grid(row=10, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
+        ttk.Radiobutton(modes, text="Maximized", variable=self.fullscreen, value=True).pack(side="left")
+        ttk.Radiobutton(modes, text="Saved", variable=self.fullscreen, value=False).pack(
+            side="left", padx=(px(8), 0))
+        fps = ttk.Frame(modes)
+        fps.pack(side="right", padx=(px(18), 0))
         ttk.Label(fps, text="FPS Cap").pack(side="left", padx=(0, px(10)))
         # ‹ 10 FPS ›: the arrows step through FPS_CAPS (Off, 5, 10, ...)
         self.fps_cap = tk.StringVar()
@@ -3902,11 +3955,17 @@ class App(tk.Tk):
         for n, (text, cmd) in enumerate(buttons, start=1):
             place(ttk.Button(side, text=text, command=cmd), 3 + n // 2, n % 2)
         place(ttk.Button(side, text="Launch Selected", command=self.rejoin_selected), 6, 0, span=2)
+        positioning = DarkMenu(self)
+        positioning.add_command(label="Save", command=lambda: self.position_windows(save=True))
+        positioning.add_command(label="Deploy", command=lambda: self.position_windows(save=False))
+        pos_btn = ttk.Button(side, text="Positioning  ▾", command=lambda: positioning.tk_popup(
+            pos_btn.winfo_rootx(), pos_btn.winfo_rooty() + pos_btn.winfo_height()))
+        place(pos_btn, 7, 0, span=2)
 
         self.hide_names = tk.BooleanVar(value=self.cfg["hide_usernames"])
         hide = tk.Label(side, text="  Hide Username/PID", font=(FONT, 9), bg=BG, fg=FG, compound="left",
                         image=self.box_on if self.hide_names.get() else self.box_off, cursor="hand2")
-        hide.grid(row=7, column=0, columnspan=2, sticky="w", pady=(px(8), 0))
+        hide.grid(row=8, column=0, columnspan=2, sticky="w", pady=(px(8), 0))
 
         def flip_hide(_e=None):
             self.hide_names.set(not self.hide_names.get())
@@ -4043,6 +4102,8 @@ class App(tk.Tk):
                     self.update_row(acc_id)
                 elif ev[0] == "log":
                     self.write_log(ev[1], ev[2], ev[3] if len(ev) > 3 else None)
+                elif ev[0] == "roblox_version":
+                    self.roblox_version_seen(ev[1])
                 elif ev[0] == "game_name":
                     _, place, name = ev
                     with self.lock:
@@ -4683,7 +4744,8 @@ class App(tk.Tk):
             return
         label, _hint, color, _default, ping = ALERT_KINDS[kind]
         payload = {"username": "NeverIdle", **webhook_avatar(), "allowed_mentions": {"parse": []},
-                   "embeds": [{"title": f"{label}: {self.shown_name(name) or 'an account'}",
+                   "embeds": [{"title": f"{label}: {self.shown_name(name) or 'an account'}"
+                                        if name else label,
                                "description": detail, "color": color,
                                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                                "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
@@ -4694,6 +4756,21 @@ class App(tk.Tk):
         if not getattr(self, "discord_alerts", None):
             self.discord_alerts = DiscordAlerts(self)
         self.discord_alerts.send(hook, payload)
+
+    def roblox_version_seen(self, version):
+        """The version Roblox serves now. When it changes: log it and send Roblox Updated.
+        The first version ever seen is only remembered (that's not an update)."""
+        d = self.cfg["discord"]
+        old = d.get("seen_version")
+        if version == old:
+            return
+        d["seen_version"] = version
+        self.persist()
+        if not old:
+            return
+        self.write_log(f"Roblox updated to {version} (was {old}).", None, "info")
+        self.discord_alert("roblox_update", None,
+                           f"Roblox **{version}** is out (was {old}). New Roblox windows open on it.")
 
     def discord_sent(self, done, ok, why):
         """A test message went out (or didn't): say so in the Discord window."""
@@ -4815,9 +4892,9 @@ class App(tk.Tk):
             content, allowed = mention_text(d["mention"])
             payload = {"username": "NeverIdle", **webhook_avatar(),
                        "allowed_mentions": allowed or {"parse": []},
-                       "embeds": [{"title": "NeverIdle is connected ✓", "color": 0xE6E6E6,
-                                   "description": "Alerts you turned on will show up in this channel.",
-                                   "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
+                       "embeds": [{"title": "NeverIdle", "color": 0xE6E6E6,
+                                   "description": "TEST",
+                                   "footer": {"text": socket.gethostname()}}]}
             if content:
                 payload["content"] = content
             status.configure(text="Sending…", fg=FG_DIM)
@@ -5170,6 +5247,57 @@ class App(tk.Tk):
         self.refresh_tree()
 
     # ---------------------------------------------------------------- actions
+    def position_windows(self, save):
+        windows = game_windows()  # front to back
+        live = {pid for _, pid in windows}
+        owners = {}
+        for account in self.snapshot_accounts():
+            key = account["id"]
+            pid = self.shown_pid(key)
+            if pid not in live:
+                pid = self.win_pid.get(key)
+            if pid in live:
+                # Skip ambiguous matches while the watcher catches up after a relaunch.
+                owners[pid] = account if pid not in owners else None
+
+        updates = {}
+        targets = []
+        for rank, (hwnd, pid) in enumerate(windows):
+            account = owners.pop(pid, None)
+            if not account:
+                continue
+            if save:
+                pos = capture_position(hwnd, rank)
+                if pos:
+                    updates[account["id"]] = pos
+            else:
+                pos = saved_position(account)
+                if pos:
+                    targets.append((pos, hwnd))
+
+        if save:
+            count = len(updates)
+            if count:
+                try:
+                    with self.lock:
+                        accounts = [{**a, "position": updates[a["id"]]} if a["id"] in updates else a
+                                    for a in self.cfg["accounts"]]
+                        save_config({**self.cfg, "accounts": accounts})
+                        for a in self.cfg["accounts"]:
+                            if a["id"] in updates:
+                                a["position"] = updates[a["id"]]
+                except OSError as exc:
+                    messagebox.showerror("Positioning", f"Could not save positions. {exc}", parent=self)
+                    return
+        else:
+            count = sum(deploy_position(hwnd, pos) for pos, hwnd in sorted(targets, reverse=True))
+
+        action = "Saved" if save else "Deployed"
+        self.write_log(f"Positioning - {action} {count} of {len(windows)} Roblox windows.")
+        if not count:
+            messagebox.showinfo("Positioning", "Wait for Roblox windows to appear in the account list."
+                                + ("" if save else " Deploy requires previously saved positions."), parent=self)
+
     def show_add_menu(self):
         b = self.add_btn
         self.add_menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
@@ -5370,6 +5498,9 @@ class App(tk.Tk):
                     self.post("log", f"Saved a copy of Roblox {label} (for Roblox Version: Previous).", None)
             except Exception:
                 pass
+            live = live_roblox_version()
+            if live:
+                self.post("roblox_version", live[1] or live[0])
             time.sleep(600)
 
     def set_roblox_version(self, choice):

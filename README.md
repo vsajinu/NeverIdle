@@ -31,13 +31,14 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 | Multiple Windows | Run several Roblox windows at once, one account each |
 | Auto-Rejoin | Checks every window every few seconds and rejoins the account if it crashed, closed, froze, got disconnected or kicked, sits on the home screen, or never got into a game. If the internet drops, it waits for it to come back |
 | Launch Selected | Launches only the accounts you pick, without turning on auto-rejoin |
+| Positioning | **Save** records the location, size and stacking order of all matched Roblox windows. After relaunching, wait for the accounts to appear online and choose **Deploy**. Closed accounts keep their saved positions. |
 | Online Dots | Shows which accounts are **in game** (green) or **online** (blue), even when auto-rejoin is off |
 | Runtime and PID | Shows how long each account's Roblox window has been open and its process ID, even when auto-rejoin is off |
 | Game Names | Looks up each account's game and shows it with its server type, e.g. *Bee Swarm Simulator (Private Server)*, on the PC and in Remote |
 | Add Accounts | Add an account by logging in normally or by pasting its cookie |
 | Browser | Opens Chrome already logged in as the account, with its own profile per account |
-| Per-Account Game | Each account can have its own public server or private server, and can launch maximized |
-| FPS Cap | Caps an account's Roblox window at 5, 10, 15, 20 or 30 FPS to save CPU and GPU. Works on windows that are already open, and the window you're using always runs at full speed |
+| Per-Account Game | Each account can have its own public or private server. In **Edit → Positioning**, choose **Maximized** or **Saved** for launches and rejoins. Saved leaves the window unchanged until you save a layout. |
+| FPS Cap | Caps an account's Roblox window at 5, 10, 15, 20, 30, 45 or 60 FPS to save CPU and GPU. Works on windows that are already open, and the window you're using always runs at full speed |
 | Kill | Closes the selected accounts' Roblox windows. With every account selected it reads **Kill All** and closes every Roblox window |
 | Hide Username/PID | Hides account names and process IDs for screen sharing |
 | Activity Log | Every event with its level (SUCCESS, INFO, WARNING, ERROR, RETRY). Search, filter by account or clear it |
@@ -52,7 +53,7 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 
 ## Preview (Version 1.2.1)
 
-![The app with 8 accounts (usernames hidden)](docs/screenshot-1.2.png)
+![NeverIdle showing eight accounts with usernames hidden and the Positioning menu below Launch Selected](docs/positioning.png)
 
 ## Building the installer
 
