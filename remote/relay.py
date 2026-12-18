@@ -287,7 +287,7 @@ PAGE = r"""<!DOCTYPE html>
   body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 "Segoe UI", -apple-system, system-ui, Roboto, sans-serif;
          height:100vh; height:100dvh; overflow:hidden; display:flex; flex-direction:column;
          padding:calc(6px + env(safe-area-inset-top)) 10px calc(8px + env(safe-area-inset-bottom)); }
-  header { display:flex; align-items:center; gap:10px; padding:4px 2px 8px; flex:none; }
+  header { display:flex; align-items:center; gap:10px; padding:4px 0 8px; flex:none; }
   header img { width:30px; height:30px; border-radius:6px; }
   header h1 { font-size:17px; margin:0; flex:1; }
   header h1 span { color:var(--dim); }
@@ -403,13 +403,16 @@ PAGE = r"""<!DOCTYPE html>
   body.control #v-home.on { display:grid; grid-template-columns:minmax(0,1fr) 174px; grid-template-rows:minmax(0,1fr); gap:12px; }
   .ctl { grid-area:1 / 2; }
   @media(min-width:850px) {
-    html { display:grid; place-items:center; background:var(--card); }
-    body { width:min(968px,100vw); max-height:492px; padding:12px 14px 8px;
-           border:1px solid var(--field); border-radius:8px; box-shadow:0 14px 38px #0006; }
+    html { display:grid; place-items:center; background:var(--bg); }
+    body { width:min(968px,100vw); max-height:540px; padding:12px 15px 8px; }
     body.control #v-home.on { grid-template-columns:minmax(0,1fr) 160px; }
     .thead, .acc .top { height:32px; }
     .ctl .btn { padding:5px 2px; min-height:31px; font-size:13px; }
     .ctl label { font-size:13px; }
+  }
+  @media(min-width:850px) and (min-height:620px) {
+    body { max-height:492px; }
+    header { position:absolute; top:14px; width:auto; }
   }
   @media(max-width:849px) {
     body.control #v-home.on { display:flex; gap:8px; }
@@ -505,6 +508,7 @@ PAGE = r"""<!DOCTYPE html>
          leave your PC. Remove a device any time in Settings → Devices.</p></details>
   </div>
 </div>
+<header><img src="__ICON_URL__" alt=""><h1>NeverIdle</h1></header>
 <div id="msg"></div>
 <div class="tabs"><button data-v="home">&lsaquo; Accounts</button><button data-v="monitor">Monitor</button><button data-v="stats">Statistics</button></div>
 <div class="view on" id="v-home">
