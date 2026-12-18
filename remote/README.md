@@ -39,12 +39,17 @@ Scripts served by this origin can still use the keys, so deploy only trusted cod
    (and a QR code for `https://<server>/#pair=CODE`; the part after `#` never reaches the server).
 2. The page and PC send a SHA-256 lookup digest to the relay. The first connection consumes the code.
 3. The browser and PC derive a device key from ECDH P-256, both nonces and the one-time code.
-4. Both sides verify an HMAC before completing pairing. The PC saves the device as **View only**.
+4. Both sides verify an HMAC before completing pairing. The PC pairs the device with **Control**.
    Older desktop versions still ask you to compare the numbers and approve.
 
 After that the phone talks to the PC's room: `<device id>.<AES-GCM frame>`. A removed
-device gets `revoked` and goes back to the pairing screen. Roles: View only, or Control
-(start/stop, rejoin, close accounts), set per device in **Devices**.
+device gets `revoked` and goes back to the pairing screen. Previously restricted devices retain read-only access until you choose **Grant Control**
+in **Devices**. Controllers keep access until removed. Only pair devices you trust.
+
+Select multiple accounts in the dashboard to launch, toggle, or close them together.
+The paired PC handles browser sign-in, cookie entry and removal confirmation.
+Edit adjusts the FPS cap and positioning. Settings adjusts launch timing, and Discord
+controls alert subscriptions. The chart button opens Monitor and Statistics.
 
 ## Limits
 

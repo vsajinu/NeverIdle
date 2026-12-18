@@ -2154,16 +2154,17 @@ def relay_origin(url):
 class WebView:
     """Remote: a live mirror of the app on paired phones, through the relay. It reads the
     very same data the app's own screens use (account rows and statistics).
-    Each paired device has its own key and role: View, or Control (start/stop auto-rejoin,
-    rejoin, enable/disable or close accounts; the app carries each command out on its own
-    thread, like a button click). Never sends cookies or private server links, and can't
-    change accounts or settings.
+    New devices get Control. Previously restricted devices require a local grant.
+    Commands run on the Tk thread. Cookies, private server links and webhook URLs
+    stay on the desktop.
 
     Pairing (see remote/relay.py): the PC opens an 8-character code; the phone that enters
     it sends a commitment to its ECDH P-256 key, gets the PC's key, then reveals its own.
     Both sides prove possession of the key derived from the code and ECDH secret."""
 
-    COMMANDS = {"start", "stop", "rejoin_all", "close_all", "rejoin", "toggle", "close"}
+    SELECTION = {"launch_selected", "toggle_selected", "kill_selected", "browser", "remove", "edit", "edit_pc", "order"}
+    COMMANDS = SELECTION | {"save_positions", "deploy_positions", "hide_names", "add", "login",
+                            "settings", "discord", "preferences", "alerts", "start", "stop", "rejoin_all", "close_all", "rejoin", "toggle", "close"}
     NEEDS_ACCOUNT = {"rejoin", "toggle", "close"}
 
     def __init__(self, app, relay, token):
@@ -2218,9 +2219,20 @@ class WebView:
                 "game": app.game_server_label(a), "tag": status_tag(status),
                 "runtime": app.runtime_text(a["id"]), "pid": app.display_pid(app.shown_pid(a["id"])) or None,
                 "presence": app.presence.get(a["id"], "offline")})
+            if control:
+                accounts[-1].update(maximized=a.get("fullscreen", False), fps=a.get("fps_cap", 0))
         summary, per_account = app.stats_summary()
+        settings = app.get_settings()
         return {"running": app.engine is not None,
-                "control": control,
+                "control": control, "desktop": True, "hidden": app.cfg["hide_usernames"],
+                "preferences": {"interval": settings["check_interval_sec"],
+                                "gap": settings["seconds_between_launches"],
+                                "auto": bool(settings.get("auto_start")),
+                                "tray": bool(settings.get("close_to_tray")),
+                                "version": settings.get("roblox_version", "newest"),
+                                "caps": FPS_CAPS,
+                                "alerts": {key: [spec[0], app.cfg["discord"]["events"][key]]
+                                           for key, spec in ALERT_KINDS.items()}} if control else {},
                 "bar": app.bar.cget("text"), "accounts": accounts,
                 "stats": [{"key": k, "label": label, "color": c, "value": summary[k][0], "sub": summary[k][1]}
                           for k, label, c in app.STATS_LABELS],
@@ -2266,8 +2278,34 @@ class WebView:
             return 400, {"error": "unknown command"}
         if cmd in self.NEEDS_ACCOUNT and not any(a["id"] == acc_id for a in self.app.snapshot_accounts()):
             return 404, {"error": "no such account"}
-        self.app.post("web_cmd", cmd, acc_id, dev.get("name", "Remote"))  # done on the app's own thread
+        if cmd in self.SELECTION:
+            ids = req.get("ids")
+            valid = {a["id"] for a in self.app.snapshot_accounts()}
+            if (not isinstance(ids, list) or not ids or len(ids) > len(valid)
+                    or not all(isinstance(i, str) and i in valid for i in ids)
+                    or len(set(ids)) != len(ids) or (cmd in ("edit", "edit_pc") and len(ids) != 1)
+                    or (cmd == "order" and set(ids) != valid)):
+                return 400, {"error": "Select valid accounts."}
+            acc_id = ids
+        options = req.get("options", {})
+        if not isinstance(options, dict) or not self.valid_options(cmd, options):
+            return 400, {"error": "Invalid settings."}
+        self.app.post("web_cmd", cmd, acc_id, dev.get("name", "Remote"), options, dev["id"])
         return 200, {"ok": True}
+
+    @staticmethod
+    def valid_options(cmd, opts):
+        if cmd == "edit":
+            return (type(opts.get("maximized")) is bool and type(opts.get("fps")) is int
+                    and opts["fps"] in FPS_CAPS)
+        if cmd == "preferences":
+            return (type(opts.get("interval")) is int and 5 <= opts["interval"] <= 300
+                    and type(opts.get("gap")) is int and MIN_LAUNCH_GAP <= opts["gap"] <= 120
+                    and opts.get("version") in ("newest", "previous")
+                    and type(opts.get("auto")) is bool and type(opts.get("tray")) is bool)
+        if cmd == "alerts":
+            return opts.keys() == ALERT_KINDS.keys() and all(type(v) is bool for v in opts.values())
+        return not opts
 
     # ------------------------------------------------------------ pairing
     def open_pairing(self):
@@ -2335,7 +2373,7 @@ class WebView:
         if not p or p["cid"] != cid or p["stage"] != "verified" or time.time() >= p["until"]:
             return None
         self.pairing = None
-        dev = {"id": secrets.token_hex(8), "name": p["name"], "key": b64u(p["key"]), "role": "view",
+        dev = {"id": secrets.token_hex(8), "name": p["name"], "key": b64u(p["key"]), "role": "control",
                "added": time.time()}
         mac = hmac.new(p["key"], f"ok|{self.room}|{dev['id']}".encode(), hashlib.sha256).digest()
         with self.app.lock:
@@ -3963,6 +4001,7 @@ class App(tk.Tk):
             hide.configure(image=self.box_on if self.hide_names.get() else self.box_off)
             self.toggle_hide_names()
 
+        self.flip_hide = flip_hide
         hide.bind("<Button-1>", flip_hide)
 
     # ---------------------------------------------------------- online dots
@@ -4972,7 +5011,7 @@ class App(tk.Tk):
         self.refresh_tree()
 
     # ---------------------------------------------------------------- actions
-    def position_windows(self, save):
+    def position_windows(self, save, remote=False):
         windows = game_windows()  # front to back
         live = {pid for _, pid in windows}
         owners = {}
@@ -5012,6 +5051,8 @@ class App(tk.Tk):
                             if a["id"] in updates:
                                 a["position"] = updates[a["id"]]
                 except OSError as exc:
+                    if remote:
+                        return
                     messagebox.showerror("Positioning", f"Could not save positions. {exc}", parent=self)
                     return
         else:
@@ -5019,7 +5060,7 @@ class App(tk.Tk):
 
         action = "Saved" if save else "Deployed"
         self.write_log(f"Positioning - {action} {count} of {len(windows)} Roblox windows.")
-        if not count:
+        if not count and not remote:
             messagebox.showinfo("Positioning", "Wait for Roblox windows to appear in the account list."
                                 + ("" if save else " Deploy requires previously saved positions."), parent=self)
 
@@ -5074,8 +5115,8 @@ class App(tk.Tk):
             remove_browser_profile(acc_id)
             self.write_log("Not added (cancelled).", name)
 
-    def edit(self):
-        sel = self.selected(need_one=True)
+    def edit(self, sel=None):
+        sel = sel or self.selected(need_one=True)
         if not sel:
             return
         with self.lock:
@@ -5090,8 +5131,8 @@ class App(tk.Tk):
         if self.engine and (acc["place_id"], acc["link_code"]) != (dlg.result["place_id"], dlg.result["link_code"]):
             self.write_log(f"[{dlg.result['name']}] New game saved. Click 'Launch Selected' to switch now.")
 
-    def remove(self):
-        sel = self.selected()
+    def remove(self, sel=None):
+        sel = sel or self.selected()
         if not sel:
             return
         if not messagebox.askyesno(APP_TITLE, f"Remove {len(sel)} account(s)? Their windows stay open.", parent=self):
@@ -5102,9 +5143,9 @@ class App(tk.Tk):
         for i in sel:  # their saved browser logins go too
             threading.Thread(target=remove_browser_profile, args=(i,), daemon=True).start()
 
-    def open_browser(self):
+    def open_browser(self, sel=None):
         """Open Chrome logged in as each selected account (like Account Manager)."""
-        sel = self.selected()
+        sel = sel or self.selected()
         if not sel:
             return
         with self.lock:
@@ -5307,6 +5348,9 @@ class App(tk.Tk):
         if set(sel) == set(rows):
             self.kill_all()
             return
+        self.kill_instances(sel)
+
+    def kill_instances(self, sel, remote=False):
         targets = []
         for i in sel:
             a = self.find(i)
@@ -5320,7 +5364,7 @@ class App(tk.Tk):
         msg = f"Close the Roblox window of {len(targets)} account(s)?\n\n{names}"
         if self.engine:
             msg += "\n\nThey'll be disabled too, or auto-rejoin would just open them again."
-        if not messagebox.askyesno(APP_TITLE, msg, parent=self):
+        if not remote and not messagebox.askyesno(APP_TITLE, msg, parent=self):
             return
         if self.engine:
             on = [a["id"] for a, _ in targets if a["enabled"]]
@@ -5527,10 +5571,63 @@ class App(tk.Tk):
                    command=lambda: webbrowser.open(url)).pack(side="right", padx=(0, px(8)))
 
     # --------------------------------------------------------- remote control
-    def web_command(self, cmd, acc_id, who="Remote"):
-        """A button pressed on the Remote page of a device with Control (WebView.handle
-        checks that). Same result as the desktop button, minus any pop-up (nobody may be
-        at the PC to answer it)."""
+    def web_command(self, cmd, acc_id, who="Remote", options=None, device_id=None):
+        """Run validated commands on the desktop after checking for revocation."""
+        device = self.web.device(device_id) if self.web else None
+        if not device or device.get("role") != "control":
+            return
+        if cmd in WebView.SELECTION:
+            ids = acc_id
+            if not all(self.find(i) for i in ids):
+                return
+            if cmd == "order":
+                if set(ids) == set(self.tree.get_children()):
+                    for n, row in enumerate(ids):
+                        self.tree.move(row, "", n)
+                    self.save_order()
+            elif cmd == "edit_pc":
+                self.deiconify()
+                self.lift()
+                self.edit(ids)
+            elif cmd == "launch_selected":
+                self.rejoin_ids(ids)
+            elif cmd == "toggle_selected":
+                self.toggle_ids(ids)
+            elif cmd == "kill_selected":
+                self.kill_instances(ids, remote=True)
+            elif cmd == "edit":
+                with self.lock:
+                    self.find(ids[0]).update(fullscreen=options["maximized"], fps_cap=options["fps"])
+                self.persist()
+            elif cmd == "browser":
+                self.open_browser(ids)
+            elif cmd == "remove":
+                self.remove(ids)
+            return
+        if cmd in ("save_positions", "deploy_positions"):
+            return self.position_windows(cmd == "save_positions", remote=True)
+        if cmd == "hide_names":
+            return self.flip_hide()
+        if cmd == "preferences":
+            self.interval.set(options["interval"])
+            self.delay.set(options["gap"])
+            with self.lock:
+                self.cfg["settings"].update(check_interval_sec=options["interval"],
+                                            seconds_between_launches=options["gap"],
+                                            roblox_version=options["version"],
+                                            auto_start=options["auto"], close_to_tray=options["tray"])
+            self.persist()
+            return
+        if cmd == "alerts":
+            with self.lock:
+                self.cfg["discord"]["events"].update(options)
+            self.persist()
+            return
+        if cmd in ("add", "login", "settings", "discord"):
+            self.deiconify()
+            self.lift()
+            return {"add": self.add, "login": self.add_via_browser,
+                    "settings": self.open_settings, "discord": self.open_discord}[cmd]()
         a = self.find(acc_id) if acc_id else None
         name = a["name"] if a else None
         if cmd == "start":
@@ -5612,7 +5709,7 @@ class App(tk.Tk):
                                 parent=self.remote_parent())
             return False
         if not messagebox.askyesno(APP_TITLE, "Turn on Remote?\n\nPaired phones can see account names, "
-                                              "statuses and statistics (never cookies) from anywhere. "
+                                              "statuses and statistics and control NeverIdle from anywhere. "
                                               "Everything is end-to-end encrypted.",
                                    parent=self.remote_parent()):
             return False
@@ -5638,7 +5735,7 @@ class App(tk.Tk):
 
     def pair_device(self):
         """Settings → Remote → Pair Device: a QR code and an 8-character code (120 s) for
-        the Remote page; new devices start with view-only access."""
+        the Remote page; new devices get Control."""
         if not self.ensure_remote():
             return
         old = getattr(self, "pair_win", None)
@@ -5653,7 +5750,7 @@ class App(tk.Tk):
         body = ttk.Frame(win, padding=px(18))
         body.pack(fill="both", expand=True)
         relay = relay_origin(self.cfg["web"].get("relay") or REMOTE_RELAY)
-        ttk.Label(body, text="Scan with your phone's camera", font=(FONT, 11)).pack()
+        ttk.Label(body, text="Pair only trusted devices. Pairing grants Control.", font=(FONT, 11)).pack()
         win.qr = tk.Label(body, bd=0, bg=BG)
         win.qr.pack(pady=(px(10), px(10)))
         line = tk.Frame(body, bg=BG)
@@ -5681,8 +5778,8 @@ class App(tk.Tk):
         win.timer.pack()
         win.status = tk.Label(body, font=(FONT, 10), bg=BG, fg=FG, wraplength=px(380), justify="center")
         win.status.pack(pady=(px(14), 0))
-        ttk.Label(body, text="Never show this code on a stream or to anyone. New devices start as View "
-                             "only; change in Settings.", foreground=FG_DIM, font=(FONT, 8),
+        ttk.Label(body, text="Keep this code private. Remove paired devices in Remote settings to revoke access.",
+                             foreground=FG_DIM, font=(FONT, 8),
                   wraplength=px(380), justify="center").pack(side="bottom", pady=(px(14), 0))
 
         def close():
@@ -5754,7 +5851,7 @@ class App(tk.Tk):
         elif kind == "verified" and self.web:
             dev = self.web.finish_pairing(args[0])
             if dev:
-                self.write_log(f"Paired “{dev['name']}” with Remote (View only).", level="success")
+                self.write_log(f"Paired “{dev['name']}” with Remote (Control).", level="success")
                 win.destroy()
                 devs = getattr(self, "devices_win", None)
                 if devs and devs.winfo_exists():
@@ -5776,15 +5873,13 @@ class App(tk.Tk):
         body = ttk.Frame(win, padding=px(16))
         body.pack(fill="both", expand=True)
 
-        def set_role(dev_id, role):
+        def grant_control(dev_id):
             with self.lock:
-                for d in self.cfg["web"]["devices"]:
-                    if d["id"] == dev_id:
-                        d["role"] = role
-                        name = d["name"]
+                for device in self.cfg["web"]["devices"]:
+                    if device["id"] == dev_id:
+                        device["role"] = "control"
+                        break
             self.persist()
-            self.write_log(f"Remote: “{name}” can now " + ("control NeverIdle." if role == "control"
-                                                            else "only watch."))
             refresh()
 
         def revoke(dev_id, name):
@@ -5826,16 +5921,15 @@ class App(tk.Tk):
                 name.pack(anchor="w")
                 name.bind("<Button-1>", lambda e: self.open_remote_page())
                 ttk.Label(cell, text=info, foreground=FG_DIM, font=(FONT, 8)).pack(anchor="w")
-                role = tk.StringVar(value=d["role"])
-                for col, (text, value) in enumerate((("View only", "view"), ("Control", "control")), start=1):
-                    ttk.Radiobutton(body, text=text, variable=role, value=value,
-                                    command=lambda i=d["id"], v=role: set_role(i, v.get())).grid(
-                        row=i, column=col, padx=(px(14) if col == 1 else px(6), 0), pady=(px(14), 0))
+                if d["role"] == "control":
+                    access = ttk.Label(body, text="Control", foreground=FG_DIM)
+                else:
+                    access = ttk.Button(body, text="Grant Control", command=lambda i=d["id"]: grant_control(i))
+                access.grid(row=i, column=1, columnspan=2, padx=(px(14), 0), pady=(px(14), 0))
                 ttk.Button(body, text="Remove", style="Danger.TButton",
                            command=lambda i=d["id"], n=d["name"]: revoke(i, n)).grid(
                     row=i, column=3, padx=(px(14), 0), pady=(px(14), 0))
-            ttk.Label(body, text="View only: sees accounts, statuses and statistics. Control: also starts, "
-                                 "stops, rejoins and closes accounts. Never cookies.",
+            ttk.Label(body, text="New devices get Control automatically. Remove a device to revoke access.",
                       foreground=FG_DIM, font=(FONT, 8), wraplength=px(480), justify="left").grid(
                 row=len(devices) + 2, column=0, columnspan=4, sticky="w", pady=(px(16), 0))
             ttk.Button(body, text="Done", command=win.destroy).grid(

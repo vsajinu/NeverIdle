@@ -292,11 +292,12 @@ PAGE = r"""<!DOCTYPE html>
   header h1 { font-size:17px; margin:0; flex:1; }
   header h1 span { color:var(--dim); }
   /* the dashboard sits in one centred column, like the pairing screen */
-  header, #msg, .tabs, .view, #bar { width:100%; max-width:1040px; margin-left:auto; margin-right:auto; }
+  header, #msg, .tabs, .view, #bar { width:100%; max-width:none; margin-left:auto; margin-right:auto; }
   .pill { max-width:44%; overflow:hidden; text-overflow:ellipsis; font-size:12px; padding:4px 11px; background:var(--bg);
           border:1px solid var(--border); color:var(--dim); white-space:nowrap; }
   .pill.live { color:var(--good); }
-  .tabs { display:flex; gap:6px; flex:none; margin-bottom:8px; }
+  .tabs { display:none; gap:6px; flex:none; margin-bottom:8px; }
+  body.info .tabs { display:flex; }
   .tabs button { flex:1; font-family:inherit; font-size:14px; color:var(--dim); background:var(--bg);
                  border:1px solid var(--border); border-radius:0; padding:8px 0; }
   .tabs button.on { color:var(--fg); background:var(--select); border-color:var(--select); }
@@ -360,37 +361,64 @@ PAGE = r"""<!DOCTYPE html>
     .gamecol,.pidcol { display:block; }
     .gamecol,.thead .n,.acc .n { padding:0 4px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
     .pidcol { text-align:center; }
-    .acts { margin:0; padding:4px 10px 8px; }
+
     .acc .meta { display:none; }
     .tabs button { flex:none; padding:8px 22px; }
-    .ctl .btn { flex:none; padding:8px 16px; }
+
   }
   #bar { color:var(--dim); font-size:12px; flex:none; padding:6px 2px 0; display:flex; gap:6px; align-items:center; }
   #bar .d { color:var(--dim); } #bar.live .d { color:var(--good); } #bar.live { color:var(--fg); }
   .empty { color:var(--dim); padding:10px 4px; }
   #msg { color:#fff; background:#3a2020; border:1px solid var(--bad); padding:8px 10px;
          margin-bottom:8px; display:none; flex:none; font-size:13px; }
-  .ctl { display:none; gap:6px; flex:none; }
-  body.control .ctl { display:flex; }
-  .ctlonly { display:none; } body.control .ctlonly { display:inline-block; }
-  /* flat square buttons: window-coloured, thin dark edge; Start / Stop only colour their text */
-  .btn { flex:1; font-family:inherit; font-size:14px; color:var(--fg); background:var(--bg);
-         border:1px solid var(--border); border-radius:0; padding:9px 4px; white-space:nowrap; }
-  .btn:active { background:var(--hover); }
-  .btn:disabled { color:var(--dim); }
-  .btn.go { color:var(--good); }
-  .btn.halt { color:var(--bad); }
-  .btn.danger { color:var(--bad); }
-  @media(min-width:960px) {
-    body.control #v-home.on { display:grid; grid-template-columns:minmax(0,1fr) 160px; grid-template-rows:minmax(0,1fr); }
-    body.control .ctl { grid-area:1 / 2 / 2 / 3; flex-direction:column; }
-    .ctl .btn { flex:none; }
+  .btn, dialog select, dialog input[type=number] { font:inherit; color:var(--fg); background:var(--bg);
+    border:1px solid var(--border); border-radius:0; padding:7px 5px; min-height:34px; white-space:nowrap; }
+  .btn:disabled { color:var(--dim); cursor:default; }
+  .ctl,.ctlonly { display:none; }
+  body.control .ctlonly { display:inline-flex; }
+  body.control .ctl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px;
+    align-content:start; overflow:auto; min-height:0; }
+  .wide { grid-column:1/-1; }
+  .ctl .caption { font-size:13px; margin:6px 0 0 2px; }
+  .ctl label,dialog label { display:flex; align-items:center; gap:6px; }
+  input[type=checkbox],input[type=radio] { accent-color:#0078d4; width:17px; height:17px; margin:0; }
+  .ctl label { margin:5px 0 0 2px; }
+  [hidden] { display:none!important; }
+  #bar .btn { align-items:center; justify-content:center; width:46px; min-height:29px; padding:4px; }
+  #bar svg { width:19px; height:19px; fill:currentColor; }
+  #state { margin-left:auto; border:0; padding:0 6px; }
+  dialog { width:min(430px,94vw); padding:18px; background:var(--bg); color:var(--fg); border:1px solid var(--edge); }
+  dialog::backdrop { background:#0008; }
+  dialog form, #fields { display:grid; gap:12px; }
+  dialog h2 { font-size:17px; margin:0; }
+  dialog footer { display:flex; gap:6px; justify-content:flex-end; }
+  dialog footer button { min-width:76px; }
+  dialog label input[type=number], dialog select { margin-left:auto; }
+  dialog small { color:var(--dim); }
+  #accCard { min-width:0; }
+  .acc.open { background:var(--select); color:white; }
+  .acc { user-select:none; }
+  .acc.dragover { box-shadow:inset 0 2px var(--accent); }
+  .ctl .btn { padding-inline:3px; }
+  body.control #v-home.on { display:grid; grid-template-columns:minmax(0,1fr) 174px; grid-template-rows:minmax(0,1fr); gap:12px; }
+  .ctl { grid-area:1 / 2; }
+  @media(max-width:849px) {
+    body.control #v-home.on { display:flex; gap:8px; }
+    body.control .ctl { order:2; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; max-height:45%; flex:none; }
+    .ctl .wide { grid-column:span 2; }
+    .ctl .caption { display:none; }
+    .ctl .btn { font-size:clamp(11px,3.25vw,14px); padding:7px 1px; }
+    .ctl label { font-size:12px; grid-column:1/-1!important; }
+    .ctl #selectAll,.ctl #browser { grid-column:span 2; }
+    #accCard { order:1; }
+  }
+  @media(max-height:470px) and (max-width:849px) {
+    body.control #v-home.on { display:grid; grid-template-columns:minmax(0,1fr) 150px; }
+    body.control .ctl { grid-template-columns:repeat(2,minmax(0,1fr)); max-height:none; }
+    .ctl .btn { font-size:12px; }
   }
   button,select,.acc.can { cursor:pointer; }
   .chip:hover,.btn:hover,.tabs button:not(.on):hover { background:var(--hover); }
-  .acc.open { background:var(--select); }
-  .acts { display:flex; gap:6px; margin:8px 0 2px; }
-  .acts .btn { padding:7px 4px; font-size:13px; }
   #toast { position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%);
            background:var(--select); color:#fff; padding:7px 14px;
            opacity:0; transition:opacity .2s; pointer-events:none; }
@@ -468,15 +496,19 @@ PAGE = r"""<!DOCTYPE html>
          leave your PC. Remove a device any time in Settings → Devices.</p></details>
   </div>
 </div>
-<header><img src="__ICON_URL__" alt=""><h1>NeverIdle <span>Remote</span></h1><span id="state" class="pill">…</span></header>
 <div id="msg"></div>
-<div class="tabs"><button class="on" data-v="home">Home</button><button data-v="stats">Statistics</button><button data-v="monitor">Monitor</button></div>
-
+<div class="tabs"><button data-v="home">&lsaquo; Accounts</button><button data-v="monitor">Monitor</button><button data-v="stats">Statistics</button></div>
 <div class="view on" id="v-home">
   <div class="ctl">
-    <button class="btn go" id="run">▶ Start</button>
-    <button class="btn" id="rjall">↻ Rejoin All</button>
-    <button class="btn danger" id="clall">✕ Close All</button>
+    <button class="btn" id="run">Start</button><button class="btn" id="stop">Stop</button>
+    <button class="btn wide" id="kill">Kill Instance</button>
+    <div class="caption wide">ACCOUNTS</div>
+    <button class="btn" id="add">Add &#9662;</button><button class="btn" id="edit">Edit</button>
+    <button class="btn" id="remove">Remove</button><button class="btn" id="toggle">On / Off</button>
+    <button class="btn" id="selectAll">Select All</button><button class="btn" id="browser">Browser</button>
+    <button class="btn wide" id="launch">Launch Selected</button>
+    <button class="btn wide" id="position">Positioning &#9662;</button>
+    <label class="wide"><input type="checkbox" id="hideNames">Hide Username/PID</label>
   </div>
   <div class="card" id="accCard">
     <div class="thead"><span class="ck"></span><span class="n">Username</span><span class="gamecol">Game</span><span class="rt">Runtime</span><span class="pidcol">PID</span><span class="on">Online</span></div>
@@ -497,7 +529,14 @@ PAGE = r"""<!DOCTYPE html>
     <div class="data" id="clients"></div>
   </div>
 </div>
-<div id="bar"><span class="d">●</span><span id="bartext">Connecting…</span></div>
+<div id="bar"><span class="d">&#9679;</span><span id="bartext">Connecting&hellip;</span><span id="state" class="pill"></span>
+  <button class="btn ctlonly" id="discord" title="Discord" aria-label="Discord"><svg viewBox="0 0 24 24"><path d="M5 4l4-1 1 2h4l1-2 4 1q4 5 4 13l-6 3-2-3 2-1q-5 2-10 0l2 1-2 3-6-3Q1 9 5 4M9 10a2 2 0 1 0 .01 4A2 2 0 0 0 9 10m6 0a2 2 0 1 0 .01 4A2 2 0 0 0 15 10" fill-rule="evenodd"/></svg></button>
+  <button class="btn" id="info" title="Information" aria-label="Information"><svg viewBox="0 0 24 24"><path d="M2 22V12h5v10zm7 0V2h5v20zm7 0V7h5v15z"/></svg></button>
+  <button class="btn" id="settings" title="Settings" aria-label="Settings"><span style="font-size:21px;line-height:1">&#9881;</span></button>
+</div>
+<dialog id="panel"><form id="options"><h2 id="heading"></h2><div id="fields"></div>
+  <footer><button class="btn" id="apply">Apply</button><button class="btn" type="button" id="cancel">Cancel</button></footer>
+</form></dialog>
 <div id="toast">Copied</div>
 
 <script>
@@ -512,7 +551,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':
 let failed = 0;
 
 // ---- Pairing and the encrypted link ----
-// The desktop verifies a one-time code proof before issuing a view-only key.
+// The desktop verifies a one-time code proof before issuing a device key.
 // Older desktops still require a manual number comparison.
 const te = new TextEncoder(), td = new TextDecoder();
 const b64e = u8 => { let s = ''; for (const c of u8) s += String.fromCharCode(c);
@@ -759,6 +798,7 @@ async function api(op, args) {
 $('unpair').onclick = () => confirm('Unpair this device? You can pair it again with a new code from the PC.') && unpair();
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.body.classList.toggle('info', b.dataset.v !== 'home');
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v));
   if (b.dataset.v === 'monitor') { renderMonitor(null); tick(); }
@@ -768,20 +808,21 @@ function toast(t) {
   $('toast').textContent = t; $('toast').style.opacity = 1;
   clearTimeout(toastT); toastT = setTimeout(() => $('toast').style.opacity = 0, 1400);
 }
-let control = false, running = false, openAcc = null, accounts = [];
+let control = false, running = false, accounts = [], prefs = {}, modern = false;
+const selected = new Set();
+let dragging = null;
 function renderAccounts(d) {
   accounts = d.accounts;
-  if (!accounts.some(a => a.id === openAcc)) openAcc = null;
+  for (const id of selected) if (!accounts.some(a => a.id === id)) selected.delete(id);
+  if (dragging) return;
+  const n = selected.size;
+  $('kill').textContent = n <= 1 ? 'Kill Instance' : n === accounts.length ? 'Kill All Instances' : 'Kill Instances (' + n + ')';
   $('accs').innerHTML = d.accounts.length ? d.accounts.map(a => `
-    <div class="acc ${esc(a.tag || 'idle')}${control ? ' can' : ''}${control && a.id === openAcc ? ' open' : ''}" data-id="${esc(a.id)}">
+    <div class="acc ${esc(a.tag || 'idle')}${control ? ' can' : ''}${control && selected.has(a.id) ? ' open' : ''}" draggable="${control && modern}" data-id="${esc(a.id)}">
       <div class="top"><span class="ck">${a.enabled ? '✓' : ''}</span><span class="n">${esc(a.name)}</span>
       <span class="gamecol">${esc(a.game)}</span>
       <span class="rt">${esc(a.runtime)}</span><span class="pidcol">${esc(a.pid || '')}</span><span class="on"><span class="dot ${a.presence}"></span></span></div>
-      <div class="meta">${esc(a.game)}${a.pid ? ' · PID ' + a.pid : ''}</div>` +
-      (control && a.id === openAcc ? `<div class="acts">
-        <button class="btn" data-cmd="rejoin"${a.enabled ? '' : ' disabled'}>↻ Rejoin</button>
-        <button class="btn" data-cmd="toggle">${a.enabled ? '⏸ Disable' : '▶ Enable'}</button>
-        <button class="btn danger" data-cmd="close">✕ Close</button></div>` : '') + `</div>`).join('')
+      <div class="meta">${esc(a.game)}${a.pid ? ' · PID ' + a.pid : ''}</div></div>`).join('')
     : '<div class="empty">No accounts.</div>';
 }
 function table(headers, rows) {
@@ -825,34 +866,144 @@ function renderMonitor(m) {
 }
 
 function renderControls(d) {
-  control = !!d.control; running = d.running;
+  control = !!d.control; running = d.running; prefs = d.preferences || {}; modern = !!d.desktop;
   document.body.classList.toggle('control', control);
-  $('run').textContent = running ? '■ Stop' : '▶ Start';
-  $('run').className = 'btn ' + (running ? 'halt' : 'go');
+  if (!control) { dragging = null; selected.clear(); $('panel').close(); }
+  $('run').disabled = running;
+  $('stop').disabled = !running;
+  $('hideNames').checked = !!d.hidden;
+  for (const id of ['add','edit','browser','remove','position','hideNames','discord'])
+    $(id).disabled = !modern;
 }
 let busy = false;
-async function send(cmd, id, label) {
-  if (busy) return; busy = true;
+async function send(cmd, label, ids = [], options = {}) {
+  if (busy || !control) return;
+  busy = true;
   try {
-    const r = await api('cmd', {cmd, acc: id || ''});
-    if (!r) throw new Error('no answer');
-    toast(r.status === 200 ? label : ((r.body || {}).error || "Didn't work"));
-  } catch (e) { toast("Can't reach the PC"); }
-  busy = false; tick();
+    // Older installations only understand single-account commands.
+    const legacy = !modern && {launch_selected:'rejoin', toggle_selected:'toggle', kill_selected:'close'}[cmd];
+    const requests = legacy ? ids.map(acc => ({cmd:legacy,acc})) : [{cmd,ids,options}];
+    for (const args of requests) {
+      const r = await api('cmd', args);
+      if (!r) throw new Error('no answer');
+      if (r.status !== 200) return toast((r.body || {}).error || 'Command refused');
+    }
+    toast(label);
+  } catch (e) { toast('Cannot reach the PC'); }
+  finally { busy = false; tick(); }
 }
-const nameOf = id => (accounts.find(a => a.id === id) || {}).name || 'this account';
-$('run').onclick = () => running ? (confirm('Stop auto-rejoin?') && send('stop', '', 'Stopping…')) : send('start', '', 'Starting…');
-$('rjall').onclick = () => confirm('Rejoin every enabled account?') && send('rejoin_all', '', 'Rejoining all…');
-$('clall').onclick = () => confirm('Close ALL Roblox windows?' + (running ? ' Auto-rejoin will be stopped too.' : '')) &&
-                           send('close_all', '', 'Closing all…');
+function panel(title, html, apply) {
+  $('heading').textContent = title;
+  $('fields').innerHTML = html;
+  $('apply').hidden = !apply;
+  $('options').onsubmit = e => {
+    e.preventDefault();
+    if (apply) apply();
+    $('panel').close();
+  };
+  $('panel').showModal();
+}
+$('cancel').onclick = () => $('panel').close();
+function menu(title, items) {
+  panel(title,'');
+  for (const [text, cmd, label] of items) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn'; b.textContent = text;
+    b.onclick = () => { $('panel').close(); send(cmd, label); };
+    $('fields').append(b);
+  }
+}
+function selection(fn) {
+  const ids = accounts.filter(a => selected.has(a.id)).map(a => a.id);
+  if (!ids.length) return toast('Select an account first.');
+  fn(ids);
+}
+$('run').onclick = () => send('start','Starting...');
+$('stop').onclick = () => send('stop','Stopping...');
+$('selectAll').onclick = () => {
+  if (selected.size === accounts.length) selected.clear();
+  else accounts.forEach(a => selected.add(a.id));
+  renderAccounts({accounts});
+};
 $('accs').onclick = e => {
-  if (!control) return;
-  const acc = e.target.closest('.acc'); if (!acc) return;
-  const id = acc.dataset.id, b = e.target.closest('button[data-cmd]');
-  if (!b) { openAcc = openAcc === id ? null : id; renderAccounts({accounts}); return; }
-  const cmd = b.dataset.cmd, n = nameOf(id);
-  if (cmd === 'close' && !confirm(`Close ${n}'s Roblox window? It'll be disabled so it stays closed.`)) return;
-  send(cmd, id, {rejoin: 'Rejoining ' + n, toggle: 'Done', close: 'Closing ' + n}[cmd]);
+  const row = e.target.closest('.acc');
+  if (!control || !row) return;
+  const id = row.dataset.id;
+  if (selected.has(id)) selected.delete(id); else selected.add(id);
+  renderAccounts({accounts});
+};
+$('accs').ondragstart = e => {
+  if (!control || !modern) return;
+  dragging = e.target.closest('.acc').dataset.id;
+  e.dataTransfer.setData('text/plain', dragging);
+};
+$('accs').ondragover = e => {
+  if (!dragging) return;
+  e.preventDefault();
+  const row = e.target.closest('.acc');
+  document.querySelectorAll('.acc').forEach(r => r.classList.toggle('dragover', r === row));
+};
+$('accs').ondrop = e => {
+  e.preventDefault();
+  const row = e.target.closest('.acc');
+  if (!dragging || !row) return;
+  const ids = accounts.map(a => a.id), from = ids.indexOf(dragging), to = ids.indexOf(row.dataset.id);
+  if (from < 0 || to < 0 || from === to) return;
+  ids.splice(from,1); ids.splice(to,0,dragging);
+  send('order','Updating launch order...',ids);
+};
+$('accs').ondragend = () => { dragging = null; renderAccounts({accounts}); };
+$('launch').onclick = () => selection(ids => send('launch_selected','Launch requested',ids));
+$('toggle').onclick = () => selection(ids => send('toggle_selected','Updating accounts...',ids));
+$('kill').onclick = () => selection(ids => {
+  if (ids.length === accounts.length) {
+    if (confirm('Close every Roblox window on the PC and stop auto-rejoin?')) send('close_all','Closing all...');
+  } else if (confirm('Close ' + ids.length + ' selected window(s)?' + (running || !modern ? ' The accounts will also be disabled.' : '')))
+    send('kill_selected','Closing...',ids);
+});
+$('browser').onclick = () => selection(ids => send('browser','Opening on the PC...',ids));
+$('remove').onclick = () => selection(ids => send('remove','Confirm removal on the PC.',ids));
+$('hideNames').onchange = () => send('hide_names','Updating privacy...');
+$('position').onclick = () => menu('Positioning',[
+  ['Save','save_positions','Save requested'], ['Deploy','deploy_positions','Deploy requested']]);
+$('add').onclick = () => menu('Add account on the PC',[
+  ['Add With Cookie','add','Continue on the PC.'],['Log In With Browser','login','Continue on the PC.']]);
+$('edit').onclick = () => selection(ids => {
+  if (ids.length !== 1) return toast('Select one account to edit.');
+  const a = accounts.find(x => x.id === ids[0]);
+  panel('Edit ' + a.name, `<div>Positioning</div>
+    <label><input type="radio" name="pos" id="maximized" ${a.maximized?'checked':''}>Maximized</label>
+    <label><input type="radio" name="pos" ${a.maximized?'':'checked'}>Saved</label>
+    <label>FPS Cap<select id="fps">${prefs.caps.map(n => `<option value="${n}" ${n===a.fps?'selected':''}>${n?n+' FPS':'Off'}</option>`).join('')}</select></label>
+    <button type="button" class="btn" id="fullEdit">Open full account editor on PC</button>`,
+    () => send('edit','Updating account...',ids,{maximized:$('maximized').checked,fps:Number($('fps').value)}));
+  $('fullEdit').onclick = () => { $('panel').close(); send('edit_pc','Continue on the PC.',ids); };
+});
+$('info').onclick = () => document.querySelector(document.body.classList.contains('info') ? '[data-v=home]' : '[data-v=monitor]').click();
+$('settings').onclick = () => {
+  if (!control || !modern) return document.querySelector('[data-v=stats]').click();
+  panel('Settings', `<label>Check Interval (seconds)<input type="number" required min="5" max="300" id="interval" value="${prefs.interval}"></label>
+    <label>Launch Gap (seconds)<input type="number" required min="3" max="120" id="gap" value="${prefs.gap}"></label>
+    <label>Roblox Version<select id="version"><option value="newest">Newest</option><option value="previous">Previous</option></select></label>
+    <label><input id="autoStart" type="checkbox">Auto-Rejoin on Startup</label>
+    <label>Close Settings<select id="tray"><option value="tray">Minimize to Tray</option><option value="exit">Exit App</option></select></label>
+    <button type="button" class="btn" id="more">Open full settings on PC</button>
+    <button type="button" class="btn" id="forget">Unpair This Device</button>`,
+    () => send('preferences','Updating settings...',[],{interval:Number($('interval').value),gap:Number($('gap').value),
+      version:$('version').value, auto:$('autoStart').checked, tray:$('tray').value==='tray'}));
+  $('version').value = prefs.version;
+  $('autoStart').checked = prefs.auto;
+  $('tray').value = prefs.tray ? 'tray' : 'exit';
+  $('more').onclick = () => { $('panel').close(); send('settings','Continue on the PC.'); };
+  $('forget').onclick = () => { $('panel').close(); $('unpair').click(); };
+};
+$('discord').onclick = () => {
+  const alerts = Object.entries(prefs.alerts);
+  panel('Discord',alerts.map(([key,[label,on]]) =>
+    `<label><input type="checkbox" id="alert-${esc(key)}" ${on?'checked':''}>${esc(label)}</label>`).join('') +
+    '<button type="button" class="btn" id="more">Open Discord settings on PC</button>',
+    () => send('alerts','Updating alerts...',[],Object.fromEntries(alerts.map(([key]) => [key,$('alert-'+key).checked]))));
+  $('more').onclick = () => { $('panel').close(); send('discord','Continue on the PC.'); };
 };
 
 let ticking = false;

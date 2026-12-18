@@ -43,7 +43,7 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 | Hide Username/PID | Hides account names and process IDs for screen sharing |
 | Tray Cleanup | Closes Roblox's leftover background tray processes, but never the one Roblox still needs |
 | Information | **Statistics**: session uptime, playtime today, successful and failed rejoins, connection uptime, longest session and average recovery time, overall and per account (kept for 30 days). **Monitor**: live CPU, memory, GPU and disk use of every Roblox window |
-| Remote | Watch and control NeverIdle from your phone or another computer, from anywhere, through [neveridle-remote.onrender.com](https://neveridle-remote.onrender.com). Pair a device with a one-time code or QR code; everything is end-to-end encrypted. New devices start as View only; give one Control in Settings |
+| Remote | Watch and control NeverIdle from your phone or another computer, from anywhere, through [neveridle-remote.onrender.com](https://neveridle-remote.onrender.com). Pair a device with a one-time code or QR code; everything is end-to-end encrypted. New devices get Control automatically. Remove a device in Settings to revoke access |
 | Discord | Shows what you're running on your Discord profile (game, how many accounts, how long) with a **Get NeverIdle** button, and can post alerts to a channel through a webhook (disconnects, crashes, freezes, failed rejoins) with an optional ping |
 | Start With Windows | Opens NeverIdle when you sign in, and can start rejoining on its own, so it runs unattended after a restart |
 | Close Settings | Choose whether the close button minimizes NeverIdle to the tray or exits it |
