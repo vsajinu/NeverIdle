@@ -53,7 +53,7 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
 FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -98,8 +98,8 @@ def last_userid(text):
     return int(found[-1]) if found else None
 # Anything in the Roblox log that means "you're not in the game anymore".
 DEFAULT_PATTERNS = [
-    r"Lost connection with reason",          # internet drop / server lost (277, 17...)
-    r"Sending disconnect with reason",
+    r"Lost connection with reason(?:[ :#=]*\d+\b)?",
+    r"Sending disconnect with reason(?:[ :#=]*\d+\b)?",
     r"Disconnection Notification",
     r"Server Kick Message",                  # kicked (267)
     r"You (were|have been) kicked",
@@ -471,7 +471,6 @@ def status_tag(text):
 
 
 BLUE = "#60a5fa"
-# level -> (label, color). Shown as "● SUCCESS" etc. in the activity log.
 LOG_LEVELS = {"success": ("SUCCESS", GREEN), "info": ("INFO", BLUE), "warning": ("WARNING", YELLOW),
               "error": ("ERROR", RED), "retry": ("RETRY", ACCENT_HOVER),
               "plain": ("", FG)}  # plain: just the time and the message (the 10-minute heartbeat)
@@ -791,7 +790,6 @@ def load_config():
             if p not in DEFAULT_PATTERNS and p not in RETIRED_PATTERNS],
         "accounts": accounts,
         "hide_usernames": bool(cfg.get("hide_usernames", False)),
-        "log_collapsed": bool(cfg.get("log_collapsed", False)),
         "onboarded": bool(cfg.get("onboarded", False)),  # the first-run setup wizard was done
         "game_names": dict(cfg.get("game_names", {})),  # place id -> game name (cache)
         # main window size/position ("WxH+X+Y") and whether it was maximized, at last close
@@ -1210,13 +1208,12 @@ WEBHOOK_RE = re.compile(r"https://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/
 ALERT_KINDS = {
     "disconnect": ("Disconnected", "Kicked, the server shut down, an error code or the connection dropped.",
                    0xF87171, True, True),
-    "crash": ("Crashed Or Closed", "A Roblox window closed without NeverIdle closing it.", 0xF87171, True, True),
+    "crash": ("Window Closed", "A Roblox window closed without NeverIdle closing it.", 0xF87171, True, True),
     "frozen": ("Froze", "A window stopped responding (\"Not Responding\").", 0xFBBF24, True, True),
     "failed": ("Rejoin Failed", "A rejoin didn't get back in; NeverIdle tries again later.", 0xF87171, True, True),
-    "rejoined": ("Back In Game", "Rejoined after a disconnect, with how long it took.", 0x34D399, False, False),
-    "joined": ("Joined A Game", "Any window getting into a game, rejoins included.", 0x60A5FA, False, False),
-    "roblox_update": ("Roblox Updated", "Roblox released a new version (checked every 10 minutes).",
-                      0xA78BFA, True, False),
+    "rejoin_success": ("Rejoined", "Back in game after an automatic rejoin.", 0x34D399, True, False),
+    "roblox_update": ("Roblox Updated", "Checks for a new Roblox version every 5 seconds when enabled.",
+                      0xA78BFA, True, True),
 }
 
 
@@ -1241,6 +1238,11 @@ def discord_image(size, color=FG):
     solid = _PILImage.new("RGBA", raw.size, color)
     solid.putalpha(raw.getchannel("A"))
     return _PILTk.PhotoImage(solid.resize((size, size), _PILImage.LANCZOS))
+
+
+def disconnect_detail(reason):
+    code = re.search(r"\b(?:error code\s*:|reason[ :#=]*|ID\s*=)\s*(\d+)\b", reason, re.I)
+    return f"Error Code: {code[1]}" if code else "Disconnect"
 
 
 def mention_text(text):
@@ -1807,7 +1809,9 @@ CLIENT_VERSION_URL = "https://clientsettingscdn.roblox.com/v2/client-version/Win
 KEEP_VERSIONS = 2
 ROBLOX_INSTALLERS = {"robloxplayerlauncher.exe", "robloxplayerinstaller.exe"}
 _versions_lock = threading.Lock()
-_live_version = {"at": 0.0, "val": None}
+_live_version = {"at": float("-inf"), "val": None, "retry": 0}
+_live_lock = threading.Lock()
+VERSION_POLL_SECONDS = 5
 
 
 def saved_versions():
@@ -1820,15 +1824,25 @@ def saved_versions():
             and (SAVED_VERSIONS_DIR / v["hash"] / "RobloxPlayerBeta.exe").exists()]
 
 
-def live_roblox_version():
+def live_roblox_version(max_age=600):
     """(version id, version number) Roblox currently serves, or None if unknown."""
-    if time.time() - _live_version["at"] > 600:
-        _live_version["at"] = time.time()
+    if not _live_lock.acquire(blocking=False):
+        return _live_version["val"]
+    try:
+        now = time.monotonic()
+        if now - _live_version["at"] < (_live_version["retry"] or max_age):
+            return _live_version["val"]
+        _live_version["at"] = now
         try:
-            d = requests.get(CLIENT_VERSION_URL, timeout=8).json()
+            response = requests.get(CLIENT_VERSION_URL, timeout=8)
+            response.raise_for_status()
+            d = response.json()
             _live_version["val"] = (d["clientVersionUpload"], d.get("version", ""))
+            _live_version["retry"] = 0
         except Exception:
-            pass  # keep the last answer
+            _live_version["retry"] = min(300, max(10, 2 * _live_version["retry"]))
+    finally:
+        _live_lock.release()
     return _live_version["val"]
 
 
@@ -2117,7 +2131,6 @@ ICON_PATH = "/icon.png?v=2"  # bump v when the logo changes (Discord caches imag
 REMOTE_RELAY = "https://neveridle-remote.onrender.com"  # where remote/relay.py runs ("relay" in config overrides)
 PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O or 1/I to mix up
 PAIR_SECONDS = 120
-BOOT = secrets.token_hex(4)  # changes every time the app starts
 
 
 def b64u(data):
@@ -2140,7 +2153,7 @@ def relay_origin(url):
 
 class WebView:
     """Remote: a live mirror of the app on paired phones, through the relay. It reads the
-    very same data the app's own screens use (account rows, statistics, activity log).
+    very same data the app's own screens use (account rows and statistics).
     Each paired device has its own key and role: View, or Control (start/stop auto-rejoin,
     rejoin, enable/disable or close accounts; the app carries each command out on its own
     thread, like a button click). Never sends cookies or private server links, and can't
@@ -2150,7 +2163,7 @@ class WebView:
     it sends a commitment to its ECDH P-256 key, gets the PC's key, then reveals its own.
     Both sides prove possession of the key derived from the code and ECDH secret."""
 
-    COMMANDS = {"start", "stop", "rejoin_all", "close_all", "clear_logs", "rejoin", "toggle", "close"}
+    COMMANDS = {"start", "stop", "rejoin_all", "close_all", "rejoin", "toggle", "close"}
     NEEDS_ACCOUNT = {"rejoin", "toggle", "close"}
 
     def __init__(self, app, relay, token):
@@ -2195,7 +2208,7 @@ class WebView:
     def aad(self, dev_id, way):
         return f"neveridle|{self.room}|{dev_id}|{way}".encode()
 
-    def state(self, since, boot, cleared="", control=False):
+    def state(self, control=False):
         app = self.app
         accounts = []
         for a in app.snapshot_accounts():
@@ -2206,21 +2219,12 @@ class WebView:
                 "runtime": app.runtime_text(a["id"]), "pid": app.display_pid(app.shown_pid(a["id"])) or None,
                 "presence": app.presence.get(a["id"], "offline")})
         summary, per_account = app.stats_summary()
-        entries = list(app.activity.entries)
-        # first load, the app restarted or the log was cleared: send the recent history again
-        fresh = boot != BOOT or cleared != str(app.activity.cleared)
-        new = entries[-300:] if fresh else [e for e in entries if e["id"] > since]
-        logs = [{"id": e["id"], "t": e["t"], "day": time.strftime("%A %d %B", time.localtime(e["t"])),
-                 "time": time.strftime("%H:%M:%S", time.localtime(e["t"])), "lv": e["lv"],
-                 "label": LOG_LEVELS.get(e["lv"], LOG_LEVELS["info"])[0],
-                 "name": app.shown_name(e["n"]) or "", "m": app.display_message(e["m"])} for e in new]
-        return {"boot": BOOT, "reset": fresh, "running": app.engine is not None,
-                "control": control, "cleared": app.activity.cleared,
+        return {"running": app.engine is not None,
+                "control": control,
                 "bar": app.bar.cget("text"), "accounts": accounts,
                 "stats": [{"key": k, "label": label, "color": c, "value": summary[k][0], "sub": summary[k][1]}
                           for k, label, c in app.STATS_LABELS],
-                "stats_rows": per_account, "logs": logs,
-                "last": entries[-1]["id"] if entries else 0}
+                "stats_rows": per_account, "logs": []}  # Older web clients expect an array.
 
     def handle(self, req, dev):
         """One decrypted request from a paired device -> (status, body)."""
@@ -2228,11 +2232,7 @@ class WebView:
         op = req.get("op")
         if op == "state":
             try:
-                since = int(req.get("since") or 0)
-            except (TypeError, ValueError):
-                since = 0
-            try:
-                data = self.state(since, str(req.get("boot", "")), str(req.get("cleared", "")), control)
+                data = self.state(control=control)
                 if req.get("monitor") is True:
                     now = time.monotonic()
                     start = self.monitor is None or now >= self.monitor.idle_deadline
@@ -2893,7 +2893,7 @@ class Engine(threading.Thread):
             took = time.time() - st.get("down_at", time.time())
             self.log(f"Recovered - back in game {fmt_dur(took, seconds=True)} after it dropped.",
                      acc["name"], "success")
-            self.app.post("alert", "rejoined", acc["name"], f"Back in game after {fmt_dur(took, seconds=True)}.")
+            self.app.post("alert", "rejoin_success", acc["name"])
         if (st["log_path"] and not st["in_game"]
                 and time.time() - st["launched_at"] > self.settings()["join_timeout_sec"]):
             self.restart(acc, st, "Never got into the game")
@@ -2947,7 +2947,7 @@ class Engine(threading.Thread):
         st["next_try"] = time.time() + delay
         self.status(acc["id"], f"{why} - retrying in {delay}s", pid=None)
         self.log(f"{why}.", acc["name"], "error")
-        self.app.post("alert", "failed", acc["name"], f"{why}. Trying again in {fmt_dur(delay, seconds=True)}.")
+        self.app.post("alert", "failed", acc["name"])
         self.log(f"Retrying in {fmt_dur(delay, seconds=True)}.", acc["name"], "retry")
 
     def launch(self, acc, st, reason=None):
@@ -2963,7 +2963,8 @@ class Engine(threading.Thread):
             kind = ("crash" if reason.startswith("Window closed") else "frozen" if reason.startswith("Window frozen")
                     else "disconnect" if reason.startswith("Disconnected") else None)
             if kind:
-                self.app.post("alert", kind, acc["name"], f"{reason}. Rejoining…")
+                detail = disconnect_detail(reason) if kind == "disconnect" else None
+                self.app.post("alert", kind, acc["name"], detail)
             level = ("info" if reason == "Rejoin requested" else
                      "warning" if reason.startswith(("Sitting", "Never")) else "error")
             self.log(f"{reason}.", acc["name"], level)
@@ -3048,7 +3049,6 @@ class Engine(threading.Thread):
         where = f"{game} (private server)" if acc.get("link_code") else game
         self.status(acc["id"], "Running" if st["log_path"] else "Running (crash detection only)", pid=st["pid"])
         self.log(f"Joined {where} · PID {st['pid']}", acc["name"], "success")
-        self.app.post("alert", "joined", acc["name"], f"Joined {where}.")
         # the gap runs from this launch's start, so it's the real time between launches
         self.wait(max(0, s["seconds_between_launches"] - (time.time() - started)))
 
@@ -3727,9 +3727,6 @@ class App(tk.Tk):
 
         self.web = None
         self.activity = ActivityLog()
-        self.log_query = ""
-        self.log_account = None      # raw account name to show, or None for all
-        self.log_view = []           # displayed line n (1-based) -> entry (None = day header)
         self.build_ui()
         self.refresh_tree()
         self.set_running(False)
@@ -3750,6 +3747,7 @@ class App(tk.Tk):
         self.start_web()
         self.watcher = PresenceWatcher(self)
         self.watcher.start()
+        threading.Thread(target=self.watch_roblox_updates, daemon=True).start()
         threading.Thread(target=self.keep_roblox_versions, daemon=True).start()
 
         # show the window only now, fully built and at its real size (no blank flash)
@@ -3816,17 +3814,11 @@ class App(tk.Tk):
         self.pulse_on = False
 
         # body: every control in a panel down the right; on the left the accounts list
-        # and, underneath it, the activity log
         body = tk.Frame(self, bg=BG)
         body.pack(fill="both", expand=True, padx=px(14), pady=(px(12), px(10)))
         self.build_side_panel(body)
         mid = tk.Frame(body, bg=BG)
         mid.pack(side="left", fill="both", expand=True)
-
-        # activity log card
-        log_outer, log_card = make_card(mid)
-        log_outer.pack(side="bottom", fill="x", pady=(px(8), 0))
-        self.build_log_panel(log_card)
 
         # accounts card
         cols = ("on", "name", "game", "server", "status", "runtime", "pid")
@@ -3935,12 +3927,11 @@ class App(tk.Tk):
                         padx=(0 if col == 0 else gap // 2, 0 if col + span == 2 else gap // 2),
                         pady=(top, gap))
 
-        self.start_btn = ttk.Button(side, text="Start", command=self.start, style="Accent.TButton")
+        self.start_btn = ttk.Button(side, text="Start", command=self.start)
         place(self.start_btn, 0, 0)
-        self.stop_btn = ttk.Button(side, text="Stop", command=self.stop, state="disabled",
-                                   style="Danger.TButton")
+        self.stop_btn = ttk.Button(side, text="Stop", command=self.stop, state="disabled")
         place(self.stop_btn, 0, 1)
-        self.kill_btn = ttk.Button(side, text="Kill", command=self.kill_selected, style="Danger.TButton")
+        self.kill_btn = ttk.Button(side, text="Kill Instance", command=self.kill_selected)
         place(self.kill_btn, 1, 0, span=2)
 
         tk.Label(side, text="ACCOUNTS", bg=BG, fg=FG, font=(FONT, 9), anchor="w").grid(
@@ -4177,284 +4168,15 @@ class App(tk.Tk):
     def display_pid(self, pid):
         return "" if self.cfg.get("hide_usernames") else (pid or "")
 
-    def display_message(self, message):
-        if self.cfg.get("hide_usernames"):
-            return re.sub(r"\bPID \d+\b", "PID hidden", message)
-        return message
-
     def toggle_hide_names(self):
         with self.lock:
             self.cfg["hide_usernames"] = self.hide_names.get()
         self.persist()  # redraws the list
-        self.render_log()
-
-    # ------------------------------------------------------------ activity log
-    LOG_FONT = (FONT, 9)
-
-    def build_log_panel(self, card):
-        hdr = tk.Frame(card, bg=CARD)
-        hdr.pack(fill="x", padx=px(12), pady=(px(6), px(2)))
-        self.log_arrow = tk.Label(hdr, text="▾", bg=CARD, fg="#8a8a8a", font=(FONT, 10),
-                                  cursor="hand2")
-        self.log_arrow.pack(side="left")
-        title = tk.Label(hdr, text="ACTIVITY", bg=CARD, fg="#8a8a8a", font=(FONT, 9),
-                         cursor="hand2")
-        title.pack(side="left", padx=(px(4), 0))
-        self.log_count = tk.Label(hdr, text="", bg=CARD, fg="#8a8a8a", font=(FONT, 8))
-        self.log_count.pack(side="left", padx=(px(8), 0))
-        for w in (self.log_arrow, title):
-            w.bind("<Button-1>", lambda e: self.toggle_log_panel())
-
-        tools = self.log_tools = tk.Frame(hdr, bg=CARD)
-        tools.pack(side="right", padx=(px(12), 0))
-        # search box with a placeholder
-        sw = tk.Frame(tools, bg=FIELD, highlightthickness=1, highlightbackground=BORDER,
-                      highlightcolor=ACCENT)
-        # buttons are packed first (right to left), so when it's narrow the search box shrinks
-        self.log_search_wrap = sw
-        self.log_search = tk.Entry(sw, bg=FIELD, fg=FG, insertbackground=FG, relief="flat", bd=0,
-                                   font=(FONT, 9), width=22)
-        self.log_search.pack(side="left", padx=(px(8), px(6)), pady=px(3))
-        hint = tk.Label(sw, text="Search Events…", bg=FIELD, fg="#8a8a8a", font=(FONT, 9))
-
-        def placeholder(_e=None):
-            if self.log_search.get() or self.log_search == self.focus_get():
-                hint.place_forget()
-            else:
-                hint.place(in_=self.log_search, x=0, rely=0.5, anchor="w")
-
-        hint.bind("<Button-1>", lambda e: self.log_search.focus_set())
-        self.log_search.bind("<FocusIn>", placeholder)
-        self.log_search.bind("<FocusOut>", placeholder)
-        self._search_job = None
-
-        def searched(_e=None):
-            placeholder()
-            if self._search_job:
-                self.after_cancel(self._search_job)
-            self._search_job = self.after(200, self.apply_log_search)
-
-        self.log_search.bind("<KeyRelease>", searched)
-        self.log_search.bind("<Escape>", lambda e: (self.log_search.delete(0, "end"), searched(),
-                                                     self.focus_set()))
-        self.after(50, placeholder)
-
-        self.log_acc_btn = ttk.Button(tools, text="All Accounts  ▾", command=self.pick_log_account,
-                                      style="Card.TButton")
-        ttk.Button(tools, text="Clear", command=self.clear_logs, style="Card.TButton").pack(side="right")
-        self.log_acc_btn.pack(side="right", padx=(0, px(8)))
-        sw.pack(side="right", padx=(0, px(8)))
-
-        wrap = self.log_wrap = tk.Frame(card, bg=CARD)
-        wrap.pack(fill="x", padx=px(2), pady=(px(0), px(6)))
-        box = self.log_box = tk.Text(wrap, height=8, state="disabled", font=self.LOG_FONT,
-                                     bg=CARD, fg="#e6e6e6", insertbackground=FG, relief="flat",
-                                     bd=0, highlightthickness=0, selectbackground=HILITE,
-                                     padx=px(10), pady=px(4), wrap="word", cursor="arrow")
-        sb = ttk.Scrollbar(wrap, orient="vertical", command=box.yview)
-        box.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        box.pack(side="left", fill="x", expand=True)
-        import tkinter.font as tkfont
-        # columns line up with tab stops (Segoe UI isn't fixed-width): time | level | message
-        f = tkfont.Font(font=self.LOG_FONT)
-        tab1 = f.measure("00:00:00") + px(12)
-        indent = tab1 + f.measure("● WARNING") + px(12)
-        box.configure(tabs=(tab1, indent))
-        box.tag_configure("line", lmargin2=indent)  # wrapped text lines up under the message
-        box.tag_configure("time", foreground="#8a8a8a")
-        box.tag_configure("name", foreground=CYAN, font=(FONT, 9))
-        box.tag_configure("msg", foreground="#e6e6e6")
-        box.tag_configure("day", foreground="#8a8a8a", justify="center")
-        box.tag_configure("match", background="#5a5a5a")
-        box.tag_configure("flash", background=BTN_HOVER)
-        for lv, (_, color) in LOG_LEVELS.items():
-            box.tag_configure("lv_" + lv, foreground=color)
-        box.tag_configure("msg_error", foreground="#fca5a5")
-        box.tag_raise("match")
-        box.bind("<Button-3>", self.log_menu)
-        box.bind("<Double-Button-1>", lambda e: (self.copy_log_line(e, whole=False), "break")[1])
-        if self.cfg.get("log_collapsed"):
-            self.toggle_log_panel(save=False)
-        self.render_log()
-
-    def toggle_log_panel(self, save=True):
-        collapsed = self.log_wrap.winfo_manager() == ""
-        if collapsed:  # open it
-            self.log_wrap.pack(fill="x", padx=px(2), pady=(px(0), px(6)))
-            self.log_tools.pack(side="right", padx=(px(12), 0))
-            self.log_arrow.configure(text="▾")
-            self.log_box.see("end")
-        else:
-            self.log_wrap.pack_forget()
-            self.log_tools.pack_forget()
-            self.log_arrow.configure(text="▸")
-        if save:
-            with self.lock:
-                self.cfg["log_collapsed"] = not collapsed
-            save_config(self.cfg)
-
-    def log_matches(self, e):
-        if self.log_account is not None and e["n"] != self.log_account:
-            return False
-        if self.log_query:
-            hay = f'{self.display_message(e["m"])} {e["n"]} {self.shown_name(e["n"]) or ""} {LOG_LEVELS[e["lv"]][0]}'.lower()
-            if self.log_query not in hay:
-                return False
-        return True
-
-    def log_gear_image(self):
-        """The settings gear, sized for the log text (made once)."""
-        if not hasattr(self, "_log_gear"):
-            try:
-                self._log_gear = gear_image(px(14), "#e6e6e6") if _PILImage else None
-            except Exception:
-                self._log_gear = None
-        return self._log_gear
-
-    def _insert_log(self, e):
-        """Append one entry's line (and a day header when the day changes)."""
-        box = self.log_box
-        day = time.strftime("%Y-%m-%d", time.localtime(e["t"]))
-        last = next((x for x in reversed(self.log_view) if x is not None), None)
-        last_day = time.strftime("%Y-%m-%d", time.localtime(last["t"])) if last else None
-        if day != last_day and (last_day is not None or day != time.strftime("%Y-%m-%d")):
-            label = time.strftime("%A %d %B", time.localtime(e["t"]))
-            box.insert("end", f"──────────  {label}  ──────────\n", "day")
-            self.log_view.append(None)
-        start = box.index("end-1c")
-        lv = e["lv"] if e["lv"] in LOG_LEVELS else "info"
-        label, _ = LOG_LEVELS[lv]
-        box.insert("end", time.strftime("%H:%M:%S", time.localtime(e["t"])) + "\t", ("time", "line"))
-        box.insert("end", (f"● {label}" if label else "") + "\t", ("lv_" + lv, "line"))
-        name = self.shown_name(e["n"])
-        if name:
-            box.insert("end", name + "  ", ("name", "line"))
-        tags = ("msg_error" if lv == "error" else "msg", "line")
-        parts = self.display_message(e["m"]).split("⚙")
-        for i, part in enumerate(parts):
-            if i:  # the same drawn gear as the settings button, not the font's ⚙
-                gear = self.log_gear_image()
-                if gear:
-                    at = box.index("end-1c")
-                    box.image_create(at, image=gear, align="center", padx=px(1))
-                    for t in tags:
-                        box.tag_add(t, at)
-                else:
-                    box.insert("end", "⚙", tags)
-            box.insert("end", part, tags)
-        box.insert("end", "\n", tags)
-        self.log_view.append(e)
-        if self.log_query:
-            pos = start
-            while True:
-                pos = box.search(self.log_query, pos, stopindex="end", nocase=True)
-                if not pos:
-                    break
-                end = f"{pos}+{len(self.log_query)}c"
-                box.tag_add("match", pos, end)
-                pos = end
-
-    def render_log(self):
-        box = self.log_box
-        shown = [e for e in self.activity.entries if self.log_matches(e)][-1000:]
-        box.configure(state="normal")
-        box.delete("1.0", "end")
-        self.log_view = []
-        for e in shown:
-            self._insert_log(e)
-        box.see("end")
-        box.configure(state="disabled")
-        self.update_log_count(len(shown))
-
-    def update_log_count(self, shown=None):
-        if shown is None:
-            shown = sum(1 for e in self.log_view if e is not None)
-        total = len(self.activity.entries)
-        filtered = self.log_account is not None or self.log_query
-        self.log_count.configure(text=f"{shown} of {total} events" if filtered else f"{total} events")
 
     def write_log(self, text, name=None, level=None):
         level = level if level in LOG_LEVELS else log_level(text)
-        e = self.activity.add(level, name, text)
-        if self.activity.trimmed():
-            self.render_log()
-            return
-        if not self.log_matches(e):
-            self.update_log_count()
-            return
-        box = self.log_box
-        at_bottom = box.yview()[1] > 0.98
-        box.configure(state="normal")
-        self._insert_log(e)
-        box.configure(state="disabled")
-        if at_bottom:
-            box.see("end")
-        self.update_log_count()
-
-    def apply_log_search(self):
-        self._search_job = None
-        self.log_query = self.log_search.get().strip().lower()
-        self.render_log()
-
-    def set_log_account(self, name):
-        self.log_account = name
-        label = self.shown_name(name) if name is not None else "All Accounts"
-        self.log_acc_btn.configure(text=f"{label}  ▾")
-        self.render_log()
-
-    def pick_log_account(self):
-        menu = DarkMenu(self)
-        menu.add_command("All Accounts", lambda: self.set_log_account(None))
-        for a in self.snapshot_accounts():
-            menu.add_command(self.shown_name(a["name"]), lambda n=a["name"]: self.set_log_account(n))
-        menu.add_command("App Messages (no account)", lambda: self.set_log_account(""))
-        b = self.log_acc_btn
-        menu.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
-
-    def log_entry_at(self, event):
-        line = int(self.log_box.index(f"@{event.x},{event.y}").split(".")[0])
-        if 1 <= line <= len(self.log_view):
-            return line, self.log_view[line - 1]
-        return line, None
-
-    def entry_text(self, e):
-        name = self.shown_name(e["n"])
-        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e["t"]))
-        return f'{stamp}  {LOG_LEVELS[e["lv"]][0]:<8} {name + "  " if name else ""}{self.display_message(e["m"])}'
-
-    def copy_log_line(self, event, whole=True):
-        line, e = self.log_entry_at(event)
-        if e is None:
-            return
-        self.clipboard_clear()
-        self.clipboard_append(self.entry_text(e) if whole else self.display_message(e["m"]))
-        box = self.log_box
-        box.tag_remove("sel", "1.0", "end")
-        box.tag_add("flash", f"{line}.0", f"{line}.end")
-        self.after(600, lambda: box.tag_remove("flash", "1.0", "end"))
-        self.log_count.configure(text="Copied ✓", fg=GREEN)
-        self.after(1500, lambda: (self.log_count.configure(fg="#8a8a8a"), self.update_log_count()))
-
-    def log_menu(self, event):
-        line, e = self.log_entry_at(event)
-        if e is None:
-            return
-        menu = DarkMenu(self)
-        menu.add_command("Copy Message", lambda: self.copy_log_line(event, whole=False))
-        menu.add_command("Copy Full Line", lambda: self.copy_log_line(event, whole=True))
-        if e["n"] and self.log_account != e["n"]:
-            menu.add_command(f"Show Only {self.shown_name(e['n'])}",
-                             lambda: self.set_log_account(e["n"]))
-        if self.log_account is not None:
-            menu.add_command("Show All Accounts", lambda: self.set_log_account(None))
-        menu.tk_popup(event.x_root, event.y_root)
-
-    def clear_logs(self, source=None):
-        """Clear activity and saved history immediately."""
-        self.activity.clear()
-        self.render_log()
-        self.write_log("Activity log cleared" + (f" from {source}." if source else "."))
+        self.activity.add(level, name, text)
+        self.activity.trimmed()
 
     def game_label(self, a):
         if not a.get("place_id"):
@@ -4733,7 +4455,7 @@ class App(tk.Tk):
                     ("longest", "Longest Uninterrupted Session", "cyan"), ("rec", "Average Recovery Time", "accent")]
 
     # ---------------------------------------------------------------- discord
-    def discord_alert(self, kind, name, detail):
+    def discord_alert(self, kind, name, detail=None):
         """An engine event: post it to the webhook if that alert is turned on."""
         d = self.cfg["discord"]
         if not d["webhook"] or not d["events"].get(kind) or kind not in ALERT_KINDS:
@@ -4743,15 +4465,18 @@ class App(tk.Tk):
         except Exception:
             return
         label, _hint, color, _default, ping = ALERT_KINDS[kind]
+        host = socket.gethostname()
+        if name:
+            embed = {"title": self.shown_name(name), "description": detail or label,
+                     "color": color, "footer": {"text": host}}
+        else:
+            embed = {"title": label, "description": detail, "color": color,
+                     "footer": {"text": f"NeverIdle on {host}"}}
         payload = {"username": "NeverIdle", **webhook_avatar(), "allowed_mentions": {"parse": []},
-                   "embeds": [{"title": f"{label}: {self.shown_name(name) or 'an account'}"
-                                        if name else label,
-                               "description": detail, "color": color,
-                               "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                               "footer": {"text": f"NeverIdle on {socket.gethostname()}"}}]}
+                   "embeds": [embed]}
         if ping:
             content, allowed = mention_text(d["mention"])
-            if content:
+            if content and (kind != "roblox_update" or "users" in allowed):
                 payload["content"], payload["allowed_mentions"] = content, allowed
         if not getattr(self, "discord_alerts", None):
             self.discord_alerts = DiscordAlerts(self)
@@ -4770,7 +4495,7 @@ class App(tk.Tk):
             return
         self.write_log(f"Roblox updated to {version} (was {old}).", None, "info")
         self.discord_alert("roblox_update", None,
-                           f"Roblox **{version}** is out (was {old}). New Roblox windows open on it.")
+                           f"Roblox **{version}** is out (was {old}).")
 
     def discord_sent(self, done, ok, why):
         """A test message went out (or didn't): say so in the Discord window."""
@@ -5179,7 +4904,7 @@ class App(tk.Tk):
             refresh_monitor()
             win.after(2000, refresh)
 
-        show("stats")
+        show("monitor")
         refresh()
         win.after(700, refresh_monitor)  # first sample arrives just after opening
         win.bind("<Escape>", lambda e: win.destroy())
@@ -5498,10 +5223,23 @@ class App(tk.Tk):
                     self.post("log", f"Saved a copy of Roblox {label} (for Roblox Version: Previous).", None)
             except Exception:
                 pass
-            live = live_roblox_version()
-            if live:
-                self.post("roblox_version", live[1] or live[0])
             time.sleep(600)
+
+    def watch_roblox_updates(self):
+        """Check independently of disk backups and post only changes to the UI."""
+        stop = self.watcher.stop_evt
+        last = None
+        while not stop.is_set():
+            started = time.monotonic()
+            discord = self.cfg["discord"]
+            enabled = discord["webhook"] and discord["events"].get("roblox_update")
+            live = live_roblox_version(VERSION_POLL_SECONDS if enabled else 600)
+            if live:
+                version = live[1] or live[0]
+                if version and version != last:
+                    self.post("roblox_version", version)
+                    last = version
+            stop.wait(max(0, started + VERSION_POLL_SECONDS - time.monotonic()))
 
     def set_roblox_version(self, choice):
         with self.lock:
@@ -5549,12 +5287,12 @@ class App(tk.Tk):
     def update_kill_label(self, _e=None):
         """Kill / Kill (2) / Kill all, depending on what's selected."""
         rows, sel = self.tree.get_children(), self.tree.selection()
-        if not sel:
-            text = "Kill"
+        if len(sel) <= 1:
+            text = "Kill Instance"
         elif set(sel) == set(rows):
-            text = "Kill All"
+            text = "Kill All Instances"
         else:
-            text = f"Kill ({len(sel)})"
+            text = f"Kill Instances ({len(sel)})"
         if self.kill_btn.cget("text") != text:
             self.kill_btn.configure(text=text)
 
@@ -5818,8 +5556,6 @@ class App(tk.Tk):
             if ids:
                 self.write_log(f"Rejoin all pressed on {who}.")
                 self.rejoin_ids(ids)
-        elif cmd == "clear_logs":
-            self.clear_logs(source=who)
         elif cmd == "close_all":
             self.write_log(f"Close all pressed on {who}.", level="warning")
             if _roblox_procs() or self.engine:
@@ -5872,11 +5608,11 @@ class App(tk.Tk):
         if self.web:
             return True
         if self.cfg["web"].get("enabled"):
-            messagebox.showinfo(APP_TITLE, "Remote couldn't start - the activity log says why.",
+            messagebox.showinfo(APP_TITLE, "Remote couldn't start. Check your connection and try again.",
                                 parent=self.remote_parent())
             return False
         if not messagebox.askyesno(APP_TITLE, "Turn on Remote?\n\nPaired phones can see account names, "
-                                              "statuses and the log (never cookies) from anywhere. "
+                                              "statuses and statistics (never cookies) from anywhere. "
                                               "Everything is end-to-end encrypted.",
                                    parent=self.remote_parent()):
             return False
@@ -6098,7 +5834,7 @@ class App(tk.Tk):
                 ttk.Button(body, text="Remove", style="Danger.TButton",
                            command=lambda i=d["id"], n=d["name"]: revoke(i, n)).grid(
                     row=i, column=3, padx=(px(14), 0), pady=(px(14), 0))
-            ttk.Label(body, text="View only: sees accounts, statuses and the log. Control: also starts, "
+            ttk.Label(body, text="View only: sees accounts, statuses and statistics. Control: also starts, "
                                  "stops, rejoins and closes accounts. Never cookies.",
                       foreground=FG_DIM, font=(FONT, 8), wraplength=px(480), justify="left").grid(
                 row=len(devices) + 2, column=0, columnspan=4, sticky="w", pady=(px(16), 0))

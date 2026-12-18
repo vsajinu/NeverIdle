@@ -309,7 +309,7 @@ PAGE = r"""<!DOCTYPE html>
   .title .sub { color:var(--faint); letter-spacing:0; }
   .scroll { overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; min-height:0; }
   /* accounts: like the desktop list, a white header bar edge to edge, no title */
-  #accCard { flex:0 1 auto; max-height:46%; padding:0; }
+  #accCard { flex:1; padding:0; }
   .thead, .acc .top { display:flex; align-items:center; gap:10px; }
   .thead { background:#fff; color:#000; font-size:13px; padding:7px 12px; flex:none; }
   .thead .n, .acc .n { flex:1; min-width:0; }
@@ -324,33 +324,9 @@ PAGE = r"""<!DOCTYPE html>
   .dot { width:10px; height:10px; border-radius:50%; flex:none; background:transparent; }
   .dot.game { background:#22c55e; } .dot.online { background:#3b82f6; }
   .good { color:var(--good); } .warn { color:var(--warn); } .bad { color:var(--bad); } .idle { color:var(--dim); }
-  #logCard { flex:1 1 0; }
-  .activity-head { display:flex; flex-direction:column; flex:none; gap:6px; }
-  #activity { background:none; border:0; font-family:inherit; padding:0; margin:0; cursor:pointer; }
-  #activity::before { content:"▾"; }
-  #activity[aria-expanded=false]::before { content:"▸"; }
-  #v-home.compact #logCard { flex:none; }
-  #v-home.compact #accCard { flex:1; max-height:none; }
-  #v-home.compact .tools, #v-home.compact #log { display:none; }
-  .tools { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-  .tools input, .tools select { min-width:0; font-family:inherit; color:var(--fg);
-          border:1px solid var(--border); border-radius:0; }
-  .tools input { background:var(--card); flex:1 1 100%; font-size:16px; padding:6px 10px; appearance:none; }
-  .tools input::placeholder { color:var(--faint); }
-  .tools input:focus { outline:1px solid var(--edge); }
-  .tools select { background:var(--bg); color-scheme:dark; flex:1 1 auto; font-size:13px; padding:6px 10px; text-overflow:ellipsis; }
   .chip { font-family:inherit; font-size:13px; color:var(--fg); background:var(--bg); border:1px solid var(--border);
           border-radius:0; padding:6px 14px; white-space:nowrap; }
   .chip:active { background:var(--hover); }
-  #log { flex:1; margin-top:6px; font-size:12.5px; line-height:1.55; }
-  #log .t { display:inline-block; min-width:4.6em; } #log .lvl { display:inline-block; min-width:6.4em; }
-  #log .l { padding:2px 0 2px 2px; word-break:break-word; }
-  #log .l:active { background:var(--select); }
-  #log .t { color:var(--faint); } #log .nm { color:var(--cyan); }
-  #log .day { color:var(--faint); text-align:center; margin:6px 0 2px; font-size:11px; }
-  .lv-success { color:#34d399; } .lv-info { color:var(--blue); } .lv-warning { color:var(--warn); }
-  .lv-error { color:var(--red); } .lv-retry { color:var(--accent); } .m-error { color:#fca5a5; }
-  mark { background:#5a5a5a; color:inherit; }
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; flex:none; }
   .stat { background:var(--card); border:1px solid var(--edge); padding:10px 12px; }
   .stat .v { font-size:21px; }
@@ -376,8 +352,6 @@ PAGE = r"""<!DOCTYPE html>
     .stat .s { font-size:12px; }
     body { padding-left:24px; padding-right:24px; padding-top:calc(14px + env(safe-area-inset-top)); }
     header { padding-bottom:14px; }
-    /* accounts take the height they need (scrolling past ~60%), activity gets the rest */
-    #accCard { flex:0 1 auto; max-height:62%; }
     /* columns share the full width instead of leaving a gap on the right */
     .thead, .acc .top { display:grid; grid-template-columns:40px minmax(120px,1.3fr) minmax(160px,2.4fr) 100px 80px 70px;
                          gap:0; font-size:14px; height:34px; }
@@ -387,12 +361,6 @@ PAGE = r"""<!DOCTYPE html>
     .gamecol,.thead .n,.acc .n { padding:0 4px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
     .pidcol { text-align:center; }
     .acts { margin:0; padding:4px 10px 8px; }
-    #logCard { padding:6px 12px; }
-    .activity-head { flex-direction:row; align-items:center; justify-content:space-between; min-height:30px; }
-    .tools { flex-wrap:nowrap; gap:8px; }
-    .tools input { flex:none; width:164px; height:26px; font-size:12px; }
-    .tools select { flex:none; width:116px; height:30px; padding:4px 6px; }
-    .tools .chip { height:30px; padding:0 10px; }
     .acc .meta { display:none; }
     .tabs button { flex:none; padding:8px 22px; }
     .ctl .btn { flex:none; padding:8px 16px; }
@@ -414,13 +382,12 @@ PAGE = r"""<!DOCTYPE html>
   .btn.halt { color:var(--bad); }
   .btn.danger { color:var(--bad); }
   @media(min-width:960px) {
-    body.control #v-home.on { display:grid; grid-template-columns:minmax(0,1fr) 160px; grid-template-rows:minmax(0,2fr) minmax(0,1fr); }
-    body.control #v-home.on.compact { grid-template-rows:minmax(0,1fr) auto; }
-    body.control .ctl { grid-area:1 / 2 / 3 / 3; flex-direction:column; }
+    body.control #v-home.on { display:grid; grid-template-columns:minmax(0,1fr) 160px; grid-template-rows:minmax(0,1fr); }
+    body.control .ctl { grid-area:1 / 2 / 2 / 3; flex-direction:column; }
     .ctl .btn { flex:none; }
   }
   button,select,.acc.can { cursor:pointer; }
-  .chip:hover,.btn:hover,.tools select:hover,.tabs button:not(.on):hover { background:var(--hover); }
+  .chip:hover,.btn:hover,.tabs button:not(.on):hover { background:var(--hover); }
   .acc.open { background:var(--select); }
   .acts { display:flex; gap:6px; margin:8px 0 2px; }
   .acts .btn { padding:7px 4px; font-size:13px; }
@@ -475,8 +442,6 @@ PAGE = r"""<!DOCTYPE html>
   .pfoot summary { cursor:pointer; color:var(--dim); }
   .pfoot details p { margin:8px 0 0; line-height:1.55; font-size:12.5px; }
   .unpair { margin:4px 2px 0; align-self:flex-start; }
-  .gear { width:1.1em; height:1.1em; vertical-align:-.2em; fill:none; stroke:currentColor; stroke-width:2;
-          stroke-linecap:round; stroke-linejoin:round; }
   /* one weight everywhere: no bold, only sizes differ (headings, <b>, buttons included) */
   *, *::before { font-weight:400 !important; }
 </style></head>
@@ -517,17 +482,6 @@ PAGE = r"""<!DOCTYPE html>
     <div class="thead"><span class="ck"></span><span class="n">Username</span><span class="gamecol">Game</span><span class="rt">Runtime</span><span class="pidcol">PID</span><span class="on">Online</span></div>
     <div class="scroll" id="accs"><div class="empty">Loading…</div></div>
   </div>
-  <div class="card" id="logCard">
-    <div class="activity-head">
-      <button class="title" id="activity" aria-expanded="true" aria-controls="log tools">ACTIVITY <span class="sub" id="logcnt"></span></button>
-      <div class="tools" id="tools">
-        <input id="q" type="search" aria-label="Search Events" placeholder="Search Events…" autocomplete="off">
-        <select id="who" aria-label="Filter by account"><option value="*">All Accounts</option></select>
-        <button class="chip ctlonly" id="clr">Clear</button>
-      </div>
-    </div>
-    <div class="scroll" id="log"><div class="empty">No activity yet.</div></div>
-  </div>
 </div>
 
 <div class="view" id="v-stats">
@@ -555,7 +509,7 @@ if (location.protocol !== 'https:' || !window.isSecureContext || !crypto.subtle)
 setInterval(() => { if (ws && ws.readyState === 1) ws.send('ping'); }, 25000);
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let since = 0, boot = '', cleared = '', failed = 0, logs = [], query = '', who = '*';
+let failed = 0;
 
 // ---- Pairing and the encrypted link ----
 // The desktop verifies a one-time code proof before issuing a view-only key.
@@ -730,7 +684,7 @@ async function startPair() {
           pstat('Cannot save pairing. Allow site storage and pair again.', true);
           updateGo(); return;
         } finally { pc.key.fill(0); pc = null; }
-        aesKey = null; logs = []; since = 0; boot = ''; cleared = ''; renderLog(true);
+        aesKey = null;
         document.body.classList.remove('pairing');
         connect();
       } else if (m.t === 'denied') fail('The PC said no.');
@@ -809,84 +763,11 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + b.dataset.v));
   if (b.dataset.v === 'monitor') { renderMonitor(null); tick(); }
 });
-$('activity').onclick = () => {
-  const compact = $('v-home').classList.toggle('compact');
-  $('activity').setAttribute('aria-expanded', String(!compact));
-  if (!compact) $('log').scrollTop = $('log').scrollHeight;
-};
-$('q').oninput = () => { query = $('q').value.trim().toLowerCase(); renderLog(true); };
-$('who').onchange = () => { who = $('who').value; renderLog(true); };
-
-function matches(l) {
-  if (who !== '*' && l.name !== who) return false;
-  if (query && !(l.m + ' ' + l.name + ' ' + l.label).toLowerCase().includes(query)) return false;
-  return true;
-}
-function hl(text) {
-  const t = esc(text);
-  if (!query) return t;
-  const lo = t.toLowerCase(), qq = esc(query).toLowerCase();
-  let out = '', i = 0, j;
-  while ((j = lo.indexOf(qq, i)) !== -1) { out += t.slice(i, j) + '<mark>' + t.slice(j, j + qq.length) + '</mark>'; i = j + qq.length; }
-  return out + t.slice(i);
-}
-const GEAR = '<svg class="gear" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>';   // the same outline gear as the app's settings button
-function line(l) {
-  const tag = l.label ? '● ' + l.label : '';   // plain lines: no dot or label
-  return `<div class="l" data-id="${l.id}"><span class="t">${l.time}</span> <span class="lvl lv-${l.lv}">${tag}</span>` +
-         (l.name ? `<span class="nm">${hl(l.name)}</span>  ` : '') + `<span class="${l.lv === 'error' ? 'm-error' : ''}">${hl(l.m).replace(/⚙\uFE0F?/g, GEAR)}</span></div>`;
-}
-let lastDay = null;
-function renderLog(full) {
-  const box = $('log');
-  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
-  const shown = logs.filter(matches);
-  if (full) {
-    lastDay = null;
-    box.innerHTML = shown.length ? '' : '<div class="empty">' + (logs.length ? 'Nothing matches.' : 'No activity yet.') + '</div>';
-    box.insertAdjacentHTML('beforeend', shown.map(withDay).join(''));
-    box.scrollTop = box.scrollHeight;
-  }
-  const filtered = who !== '*' || query;
-  $('logcnt').textContent = filtered ? `${shown.length} of ${logs.length} events` : `${logs.length} events`;
-  return atBottom;
-}
-function withDay(l) {
-  let h = '';
-  if (l.day !== lastDay) { h = `<div class="day">──  ${esc(l.day)}  ──</div>`; lastDay = l.day; }
-  return h + line(l);
-}
-function addLogs(newLogs) {
-  const lastId = logs.length ? logs[logs.length - 1].id : 0;
-  newLogs = newLogs.filter(l => l.id > lastId);   // never show the same event twice
-  if (!newLogs.length) return;
-  const box = $('log'), atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
-  logs = logs.concat(newLogs).slice(-1000);
-  const add = newLogs.filter(matches);
-  if (add.length) {
-    if (box.querySelector('.empty')) { box.innerHTML = ''; lastDay = null; }
-    box.insertAdjacentHTML('beforeend', add.map(withDay).join(''));
-    if (atBottom) box.scrollTop = box.scrollHeight;
-  }
-  renderLog(false);
-}
-$('log').onclick = e => {           // tap a line to copy its message
-  const el = e.target.closest('.l'); if (!el) return;
-  const l = logs.find(x => String(x.id) === el.dataset.id); if (!l) return;
-  copy((l.name ? l.name + ': ' : '') + l.m);
-};
 let toastT;
 function toast(t) {
   $('toast').textContent = t; $('toast').style.opacity = 1;
   clearTimeout(toastT); toastT = setTimeout(() => $('toast').style.opacity = 0, 1400);
 }
-function copy(text) {
-  const done = () => toast('Copied');
-  if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(done); return; }
-  const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = 0;
-  document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) {} ta.remove();
-}
-
 let control = false, running = false, openAcc = null, accounts = [];
 function renderAccounts(d) {
   accounts = d.accounts;
@@ -902,13 +783,6 @@ function renderAccounts(d) {
         <button class="btn" data-cmd="toggle">${a.enabled ? '⏸ Disable' : '▶ Enable'}</button>
         <button class="btn danger" data-cmd="close">✕ Close</button></div>` : '') + `</div>`).join('')
     : '<div class="empty">No accounts.</div>';
-  const names = d.accounts.map(a => a.name), sel = $('who');
-  const want = ['*', ...names, ''];
-  if ([...sel.options].map(o => o.value).join('|') !== want.join('|')) {
-    sel.innerHTML = '<option value="*">All Accounts</option>' + names.map(n => `<option>${esc(n)}</option>`).join('') +
-                    '<option value="">App Messages</option>';
-    sel.value = want.includes(who) ? who : '*'; who = sel.value;
-  }
 }
 function table(headers, rows) {
   const cells = (values, tag) => values.map(v => '<' + tag + '>' + esc(v) + '</' + tag + '>').join('');
@@ -971,7 +845,6 @@ $('run').onclick = () => running ? (confirm('Stop auto-rejoin?') && send('stop',
 $('rjall').onclick = () => confirm('Rejoin every enabled account?') && send('rejoin_all', '', 'Rejoining all…');
 $('clall').onclick = () => confirm('Close ALL Roblox windows?' + (running ? ' Auto-rejoin will be stopped too.' : '')) &&
                            send('close_all', '', 'Closing all…');
-$('clr').onclick = () => send('clear_logs', '', 'Logs cleared');
 $('accs').onclick = e => {
   if (!control) return;
   const acc = e.target.closest('.acc'); if (!acc) return;
@@ -984,12 +857,12 @@ $('accs').onclick = e => {
 
 let ticking = false;
 async function tick() {
-  if (ticking) return;   // one request at a time, or two answers both add the same events
+  if (ticking) return;   // one request at a time
   ticking = true;
   try {
     if (!pcOnline) return;
     const monitor = !document.hidden && $('v-monitor').classList.contains('on');
-    const r = await api('state', {since, boot, cleared, monitor});
+    const r = await api('state', {monitor});
     if (!r || r.status !== 200) throw new Error('bad response');
     const d = r.body;
     failed = 0; $('msg').style.display = 'none';
@@ -1000,9 +873,6 @@ async function tick() {
     renderAccounts(d);
     renderStats(d);
     if (monitor && $('v-monitor').classList.contains('on')) renderMonitor(d.monitor);
-    if (d.reset) { logs = []; renderLog(true); }
-    addLogs(d.logs);
-    since = d.last; boot = d.boot; cleared = String(d.cleared);
   } catch (e) {
     if (++failed >= 2) showMsg("The PC isn't answering. Is NeverIdle still open?");
   } finally { ticking = false; }

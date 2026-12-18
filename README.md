@@ -41,7 +41,6 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 | FPS Cap | Caps an account's Roblox window at 5, 10, 15, 20, 30, 45 or 60 FPS to save CPU and GPU. Works on windows that are already open, and the window you're using always runs at full speed |
 | Kill | Closes the selected accounts' Roblox windows. With every account selected it reads **Kill All** and closes every Roblox window |
 | Hide Username/PID | Hides account names and process IDs for screen sharing |
-| Activity Log | Every event with its level (SUCCESS, INFO, WARNING, ERROR, RETRY). Search, filter by account or clear it |
 | Tray Cleanup | Closes Roblox's leftover background tray processes, but never the one Roblox still needs |
 | Information | **Statistics**: session uptime, playtime today, successful and failed rejoins, connection uptime, longest session and average recovery time, overall and per account (kept for 30 days). **Monitor**: live CPU, memory, GPU and disk use of every Roblox window |
 | Remote | Watch and control NeverIdle from your phone or another computer, from anywhere, through [neveridle-remote.onrender.com](https://neveridle-remote.onrender.com). Pair a device with a one-time code or QR code; everything is end-to-end encrypted. New devices start as View only; give one Control in Settings |
@@ -51,7 +50,7 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 | Setup Wizard | Walks you through adding accounts and picking startup options on first launch |
 | Update Notifications | An **Update** button appears when a new version is released |
 
-## Preview (Version 1.2.2)
+## Preview (Version 1.2.3)
 
 ![NeverIdle showing eight accounts with usernames hidden and the Positioning menu below Launch Selected](docs/positioning.png)
 
