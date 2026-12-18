@@ -12,7 +12,9 @@ It can't read them and stores nothing.
 3. Render gives the site an address, normally `https://neveridle-remote.onrender.com`.
    If yours is different, put it in `REMOTE_RELAY` in `rejoiner_gui.py`.
 
-Pushes to the repo redeploy it by itself (`autoDeploy`).
+The Render Blueprint uses `remote/` as the service root and enables automatic
+deploys for changes in that folder. To verify a rollout, compare the live commit
+in Render's Deploys tab with the latest GitHub commit that changed `remote/`.
 
 **Free plan:** Render puts the server to sleep after 15 minutes with no traffic and
 wakes it on the next visit (takes up to a minute). While a PC has Remote on, it pings every
