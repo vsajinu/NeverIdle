@@ -402,6 +402,15 @@ PAGE = r"""<!DOCTYPE html>
   .ctl .btn { padding-inline:3px; }
   body.control #v-home.on { display:grid; grid-template-columns:minmax(0,1fr) 174px; grid-template-rows:minmax(0,1fr); gap:12px; }
   .ctl { grid-area:1 / 2; }
+  @media(min-width:850px) {
+    html { display:grid; place-items:center; background:var(--card); }
+    body { width:min(968px,100vw); max-height:492px; padding:12px 14px 8px;
+           border:1px solid var(--field); border-radius:8px; box-shadow:0 14px 38px #0006; }
+    body.control #v-home.on { grid-template-columns:minmax(0,1fr) 160px; }
+    .thead, .acc .top { height:32px; }
+    .ctl .btn { padding:5px 2px; min-height:31px; font-size:13px; }
+    .ctl label { font-size:13px; }
+  }
   @media(max-width:849px) {
     body.control #v-home.on { display:flex; gap:8px; }
     body.control .ctl { order:2; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; max-height:45%; flex:none; }
