@@ -403,16 +403,12 @@ PAGE = r"""<!DOCTYPE html>
   body.control #v-home.on { display:grid; grid-template-columns:minmax(0,1fr) 174px; grid-template-rows:minmax(0,1fr); gap:12px; }
   .ctl { grid-area:1 / 2; }
   @media(min-width:850px) {
-    html { display:grid; place-items:center; background:var(--bg); }
+    html { display:grid; place-items:start center; background:var(--bg); }
     body { width:min(968px,100vw); max-height:540px; padding:12px 15px 8px; }
     body.control #v-home.on { grid-template-columns:minmax(0,1fr) 160px; }
     .thead, .acc .top { height:32px; }
     .ctl .btn { padding:5px 2px; min-height:31px; font-size:13px; }
     .ctl label { font-size:13px; }
-  }
-  @media(min-width:850px) and (min-height:620px) {
-    body { max-height:492px; }
-    header { position:absolute; top:14px; width:auto; }
   }
   @media(max-width:849px) {
     body.control #v-home.on { display:flex; gap:8px; }
