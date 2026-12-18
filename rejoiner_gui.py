@@ -53,7 +53,7 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
 FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -5921,11 +5921,9 @@ class App(tk.Tk):
                 name.pack(anchor="w")
                 name.bind("<Button-1>", lambda e: self.open_remote_page())
                 ttk.Label(cell, text=info, foreground=FG_DIM, font=(FONT, 8)).pack(anchor="w")
-                if d["role"] == "control":
-                    access = ttk.Label(body, text="Control", foreground=FG_DIM)
-                else:
+                if d["role"] != "control":
                     access = ttk.Button(body, text="Grant Control", command=lambda i=d["id"]: grant_control(i))
-                access.grid(row=i, column=1, columnspan=2, padx=(px(14), 0), pady=(px(14), 0))
+                    access.grid(row=i, column=1, columnspan=2, padx=(px(14), 0), pady=(px(14), 0))
                 ttk.Button(body, text="Remove", style="Danger.TButton",
                            command=lambda i=d["id"], n=d["name"]: revoke(i, n)).grid(
                     row=i, column=3, padx=(px(14), 0), pady=(px(14), 0))
