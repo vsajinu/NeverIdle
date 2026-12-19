@@ -1,7 +1,3 @@
-# NeverIdle
-> Not affiliated with or endorsed by Roblox Corporation. Running multiple accounts and
-> automating joins may break Roblox's Terms of Use. Use it at your own risk.
-
 ## Requirements
 
 - Windows 10 or 11 (64-bit)
