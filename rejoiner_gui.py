@@ -6067,10 +6067,32 @@ def shutdown(lock=None):
     os._exit(0)
 
 
+def launch_local_app():
+    """Run source checkouts under their own Windows executable and file description."""
+    build = HERE / "installer" / "build.ps1"
+    exe = build.parent / "build" / "local" / "dist" / "NeverIdle" / "NeverIdle.exe"
+    dependencies = [Path(__file__), build, HERE / "requirements.txt", HERE / "logo.ico",
+                    HERE / "logo-icon.png"]
+    if not exe.exists() or any(p.stat().st_mtime_ns > exe.stat().st_mtime_ns for p in dependencies):
+        python = Path(sys.executable).with_name("python.exe")
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", str(build), "-LocalApp", "-PythonExe", str(python)],
+                       cwd=HERE, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+    subprocess.Popen([str(exe), *sys.argv[1:]], cwd=HERE)
+
+
 if __name__ == "__main__":
     if os.name != "nt":
         print("This only runs on Windows.")
         sys.exit(1)
+    if not FROZEN and "--source" not in sys.argv:
+        try:
+            launch_local_app()
+        except (OSError, subprocess.CalledProcessError) as exc:
+            messagebox.showerror(APP_TITLE, f"Could not build or start NeverIdle.exe.\n{exc}\n\n"
+                                 "Run python rejoiner_gui.py --source to start directly.")
+            sys.exit(1)
+        sys.exit(0)
     enable_dpi_awareness()
     # own taskbar identity, so Windows shows the app logo instead of pythonw's
     try:
