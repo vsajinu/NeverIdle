@@ -48,7 +48,7 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 
 ## Preview (Version 1.2.5)
 
-![NeverIdle showing eight accounts with usernames hidden and the Positioning menu below Launch Selected](docs/positioning.png)
+![NeverIdle showing eight accounts, six online, with usernames and process IDs hidden](docs/neveridle-1.2.5.png)
 
 ## Building the installer
 
