@@ -18,8 +18,8 @@ Write-Host "Building NeverIdle $version from $src"
 $build = "build"
 if ($LocalApp) {
     $build = "build\local"
-    New-Item -ItemType Directory -Force -Path $build | Out-Null
 }
+New-Item -ItemType Directory -Force -Path $build | Out-Null
 
 # Windows file properties for NeverIdle.exe (name, version, publisher)
 $parts = ($version.Split('.') + @('0', '0', '0'))[0..3] -join ', '
