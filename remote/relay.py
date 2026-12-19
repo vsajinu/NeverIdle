@@ -497,7 +497,7 @@ PAGE = r"""<!DOCTYPE html>
     <div id="pstat"></div>
   </div>
   <div class="pfoot">
-    <p>No NeverIdle yet? <a href="https://github.com/vsajinu/NeverIdle/releases/latest" target="_blank" rel="noopener">Download here</a></p>
+    <p>No NeverIdle yet? <a href="https://github.com/vsajinu/NeverIdle" target="_blank" rel="noopener">Download here</a></p>
     <details><summary>How is this kept private?</summary>
       <p>When you pair, your phone and PC agree on a secret key that never leaves them. The server in between only
          forwards scrambled data: it can tell when your PC is online, but not what is sent. Account cookies never
