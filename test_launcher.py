@@ -20,11 +20,30 @@ class LauncherTests(unittest.TestCase):
 
             with patch.object(app.subprocess, "run", side_effect=build) as run:
                 self.assertFalse(app.launch_local_app())
+                run.assert_not_called()
+                app.prepare_local_app()
+                self.assertIsNone(app.local_executable(build_if_missing=False))
                 exe = app.local_executable()
                 self.assertTrue(exe.exists())
                 self.assertEqual(app.local_executable(), exe)
                 self.assertEqual(run.call_count, 2)
                 self.assertEqual(len(list(Path(root).glob("builds/*/ready"))), 1)
+                with patch.object(app.subprocess, "Popen") as launch, \
+                        patch.object(app.sys, "argv", ["app", "--ensure-packages", "--minimized"]):
+                    self.assertTrue(app.launch_local_app())
+                    launch.assert_called_once_with([str(exe), "--minimized"], cwd=app.HERE)
+
+    def test_pip_only_runs_for_missing_or_changed_pins(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(app, "HERE", Path(root)), \
+                patch("importlib.metadata.version", return_value="1.2.3"), \
+                patch.object(app.subprocess, "run") as run:
+            requirements = Path(root) / "requirements.txt"
+            requirements.write_text("example==1.2.3\n")
+            app.ensure_packages()
+            run.assert_not_called()
+            requirements.write_text("example==1.2.4\n")
+            app.ensure_packages()
+            run.assert_called_once()
 
     def test_launch_error_falls_back_to_source(self):
         with patch.object(app, "local_executable", side_effect=PermissionError()):

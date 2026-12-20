@@ -17,27 +17,127 @@ NeverIdle - Roblox multi-account auto rejoiner (Windows desktop app)
 Settings and accounts are saved to config.json next to this file.
 """
 
+import hashlib
+import os
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
+HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+_LOCAL = Path(os.environ.get("LOCALAPPDATA", str(HERE)))
+DATA_DIR = _LOCAL / "NeverIdle"               # accounts, stats, logs, browser profiles
+
+
+def local_executable(build_if_missing=True):
+    """Reuse a completed build or build beside it, never over a running executable."""
+    build = HERE / "installer" / "build.ps1"
+    dependencies = [Path(__file__), build, HERE / "requirements.txt", HERE / "logo.ico",
+                    HERE / "logo-icon.png"]
+    fingerprint = hashlib.sha256(sys.version.encode())
+    for path in dependencies:
+        fingerprint.update(hashlib.sha256(path.read_bytes()).digest())
+    prefix = fingerprint.hexdigest()[:16]
+    cache = DATA_DIR / "builds"
+    target = Path("dist", "NeverIdle", "NeverIdle.exe")
+    for folder in cache.glob(prefix + "*"):
+        if (folder / "ready").is_file() and (folder / target).is_file():
+            return folder / target
+
+    if not build_if_missing:
+        return None
+
+    folder = cache / (prefix + uuid.uuid4().hex[:16])
+    folder.mkdir(parents=True)
+    python = Path(sys.executable).with_name("python.exe")
+    with (folder / "build.log").open("wb") as log:
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", str(build), "-LocalApp", "-PythonExe", str(python),
+                        "-BuildId", folder.name], stdout=log, stderr=subprocess.STDOUT,
+                       cwd=HERE, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+    if not (folder / target).is_file():
+        raise FileNotFoundError(folder / target)
+    (folder / "ready").touch()
+    return folder / target
+
+
+def launch_local_app():
+    try:
+        exe = local_executable(build_if_missing=False)
+        if not exe:
+            return False
+        args = [arg for arg in sys.argv[1:] if arg != "--ensure-packages"]
+        subprocess.Popen([str(exe), *args], cwd=HERE)
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        # Continue into the regular Python entry point if packaging is unavailable.
+        return False
+
+
+def prepare_local_app():
+    """Package a changed checkout for the next launch, off the UI thread."""
+    try:
+        local_executable()
+    except (OSError, subprocess.CalledProcessError):
+        pass  # This session is already running from source.
+
+
+def ensure_packages():
+    """Only start pip for a source launch that needs dependency changes."""
+    from importlib.metadata import PackageNotFoundError, version
+    requirements = HERE / "requirements.txt"
+    for line in requirements.read_text(encoding="utf-8").splitlines():
+        pin, _, marker = line.partition(";")
+        if not pin.strip() or pin.startswith("#"):
+            continue
+        if marker.strip() == 'python_version < "3.13"':
+            if sys.version_info >= (3, 13):
+                continue
+            marker = ""
+        name, _, expected = pin.strip().partition("==")
+        try:
+            if expected and not marker.strip() and version(name) == expected:
+                continue
+        except PackageNotFoundError:
+            pass
+        python = Path(sys.executable).with_name("python.exe")
+        subprocess.run([str(python), "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
+                        "-r", str(requirements)], creationflags=subprocess.CREATE_NO_WINDOW, check=True)
+        break
+
+
+# A cached build is self-contained. Hand off before loading Tk, HTTP and image libraries.
+if __name__ == "__main__" and os.name == "nt" and not FROZEN:
+    if "--source" not in sys.argv and launch_local_app():
+        sys.exit(0)
+    if "--ensure-packages" in sys.argv:
+        try:
+            ensure_packages()
+        except (OSError, subprocess.CalledProcessError):
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, "Could not install packages. Run python -m pip install -r requirements.txt for details.", "NeverIdle", 16)
+            sys.exit(1)
+
+
 import base64
 import collections
 from contextlib import contextmanager
 import ctypes
-import hashlib
 import hmac
 import io
 import json
-import os
 import queue
 import random
 import re
 import secrets
+import shutil
 import socket
 import struct
-import subprocess
-import sys
+import tempfile
 import threading
 import time
-import uuid
-from pathlib import Path
+import zipfile
 from urllib.parse import parse_qs, quote, urlparse
 
 import tkinter as tk
@@ -53,13 +153,9 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.2.6"
+APP_VERSION = "1.2.7"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
-FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
-HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 RES = Path(getattr(sys, "_MEIPASS", HERE))  # bundled files (logo) inside the exe build
-_LOCAL = Path(os.environ.get("LOCALAPPDATA", str(HERE)))
-DATA_DIR = _LOCAL / "NeverIdle"               # accounts, stats, logs, browser profiles
 OLD_DATA_DIR = _LOCAL / "RobloxAutoRejoiner"  # where versions before 1.0 kept them
 CONFIG_PATH = DATA_DIR / "config.json"
 LOG_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "logs"
@@ -203,8 +299,7 @@ class DarkMessages:
     ICONS = {"info": ("ℹ", "CYAN"), "warning": ("⚠", "YELLOW"), "error": ("✖", "RED"),
              "question": ("?", "ACCENT")}
 
-    def _show(self, title, message, kind, buttons, parent=None, **_):
-        parent = parent or tk._default_root
+    def layout(self, parent, title, message, kind):
         win = tk.Toplevel(parent)
         win.withdraw()
         win.title(title or APP_TITLE)
@@ -212,16 +307,21 @@ class DarkMessages:
         win.configure(bg=BG)
         if parent is not None and parent.winfo_viewable():
             win.transient(parent)
-        result = {"value": buttons[-1][1]}  # closing the window = last button (No / OK)
         body = ttk.Frame(win, padding=(px(18), px(16), px(18), px(14)))
         body.pack(fill="both", expand=True)
         glyph, color = self.ICONS[kind]
-        tk.Label(body, text=glyph, bg=BG, fg=globals()[color], font=(FONT, 20)).grid(
-            row=0, column=0, sticky="n", padx=(0, px(14)))
-        ttk.Label(body, text=message, wraplength=px(420), justify="left").grid(
-            row=0, column=1, sticky="w")
+        icon = tk.Label(body, text=glyph, bg=BG, fg=globals()[color], font=(FONT, 20))
+        icon.grid(row=0, column=0, sticky="n", padx=(0, px(14)))
+        label = ttk.Label(body, text=message, wraplength=px(420), justify="left")
+        label.grid(row=0, column=1, sticky="w")
         row = ttk.Frame(body)
         row.grid(row=1, column=0, columnspan=2, sticky="e", pady=(px(16), 0))
+        return win, row, icon, label
+
+    def _show(self, title, message, kind, buttons, parent=None, **_):
+        parent = parent or tk._default_root
+        win, row, _icon, _label = self.layout(parent, title, message, kind)
+        result = {"value": buttons[-1][1]}  # closing the window = last button (No / OK)
 
         def pick(value):
             result["value"] = value
@@ -236,6 +336,11 @@ class DarkMessages:
         win.bind("<Return>", lambda e: pick(buttons[0][1]))
         win.bind("<Escape>", lambda e: pick(buttons[-1][1]))
         win.protocol("WM_DELETE_WINDOW", lambda: pick(buttons[-1][1]))
+        self.present(win, parent, first)
+        win.wait_window()
+        return result["value"]
+
+    def present(self, win, parent, first):
         win.update_idletasks()
         w, h = win.winfo_reqwidth(), win.winfo_reqheight()
         if parent is not None and parent.winfo_viewable():
@@ -252,8 +357,6 @@ class DarkMessages:
             win.grab_set()
         except tk.TclError:
             pass
-        win.wait_window()
-        return result["value"]
 
     def showinfo(self, title=None, message="", **kw):
         return self._show(title, message, "info", [("OK", "ok")], **kw)
@@ -396,6 +499,64 @@ def already_running():
 
 def version_tuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
+
+
+def download_update(tag, release, folder, progress):
+    """Accept only the expected GitHub asset and its single, verified installer."""
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tag) or version_tuple(tag) <= version_tuple(APP_VERSION):
+        raise ValueError("Invalid update version.")
+    name = f"NeverIdle-Setup-{tag}"
+    url = f"https://github.com/{GITHUB_REPO}/releases/download/v{tag}/{name}.zip"
+    asset = next((a for a in release["assets"] if a.get("browser_download_url") == url), {})
+    digest = asset.get("digest") or ""
+    size = asset.get("size", 0)
+    limit = 150 * 1024 * 1024
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or not 0 < size <= limit:
+        raise ValueError("A verifiable installer is not available yet. Reopen NeverIdle to check again.")
+    data = io.BytesIO()
+    checksum = hashlib.sha256()
+    with requests.get(url, stream=True, timeout=(10, 30)) as response:
+        response.raise_for_status()
+        for chunk in response.iter_content(256 * 1024):
+            if data.tell() + len(chunk) > size:
+                raise ValueError("Unexpected download size.")
+            data.write(chunk)
+            checksum.update(chunk)
+            progress(data.tell() * 100 // size)
+    if data.tell() != size or digest != "sha256:" + checksum.hexdigest():
+        raise ValueError("The download failed verification. Please try again.")
+    setup = folder / (name + ".exe")
+    with zipfile.ZipFile(data) as archive:
+        if archive.namelist() != [setup.name] or archive.getinfo(setup.name).file_size > limit:
+            raise ValueError("Unexpected installer contents.")
+        with archive.open(setup.name) as src, setup.open("xb") as dest:
+            shutil.copyfileobj(src, dest)
+    return setup
+
+
+def start_update(setup):
+    # Inno checks AppMutex before installing. Wait outside the app so Windows
+    # has released the mutex and the files, even during a slow shutdown.
+    helper = r"""
+    $ErrorActionPreference = 'Stop'
+    try {
+        $app = Get-Process -Id $env:NEVERIDLE_PID -ErrorAction SilentlyContinue
+        if ($app -and !$app.WaitForExit(30000)) { throw 'NeverIdle is still running.' }
+        $result = Start-Process -FilePath $env:NEVERIDLE_SETUP -ArgumentList '/SILENT','/NORESTART','/NOCLOSEAPPLICATIONS','/UPDATE=1' -PassThru
+        $result.WaitForExit()
+        if ($result.ExitCode -ne 0) { throw "Setup exited with code $($result.ExitCode)." }
+    } catch {
+        Add-Type -AssemblyName System.Windows.Forms
+        [System.Windows.Forms.MessageBox]::Show("Update failed. $($_.Exception.Message) Please reopen NeverIdle.", 'NeverIdle')
+    } finally {
+        Remove-Item -LiteralPath $env:NEVERIDLE_SETUP -ErrorAction SilentlyContinue
+        [System.IO.Directory]::Delete([System.IO.Path]::GetDirectoryName($env:NEVERIDLE_SETUP))
+    }
+    """
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    subprocess.Popen([str(powershell), "-NoProfile", "-NonInteractive", "-Command", helper],
+                     env=dict(os.environ, NEVERIDLE_PID=str(os.getpid()), NEVERIDLE_SETUP=str(setup)),
+                     cwd=setup.parent.parent, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
 def taskbar_identity(win):
@@ -573,6 +734,8 @@ def apply_theme(root):
     s.configure("Card.TLabel", background=CARD, foreground=FG)
     s.configure("CardDim.TLabel", background=CARD, foreground=FG_DIM, font=(FONT, 9))
     s.configure("Section.TLabel", background=BG, foreground=FG_DIM, font=(FONT, 9))
+    s.configure("Update.Horizontal.TProgressbar", background=ACCENT, troughcolor=FIELD,
+                lightcolor=ACCENT, darkcolor=ACCENT, bordercolor=BORDER, thickness=px(8))
     for w in ("TEntry", "TSpinbox"):
         s.configure(w, fieldbackground=ENTRY, foreground=FG, insertcolor=FG, bordercolor=ENTRY,
                     lightcolor=ENTRY, darkcolor=ENTRY, background=BTN)
@@ -802,7 +965,7 @@ def load_config():
         # Discord: status on the profile and webhook alerts (webhook kept DPAPI-encrypted)
         "discord": discord_cfg(cfg.get("discord", {})),
     }
-    if plain_found or migrate:
+    if plain_found or migrate or (web["enabled"] and not stored_web.get("token")):
         save_config(result)  # encrypt cookies left in plain text by older versions
     return result
 
@@ -1424,6 +1587,24 @@ def stale_tray_record():
         rec = tray_record(exe)
         if rec and rec[0] and not rec[1] and not psutil.pid_exists(rec[0]):
             return True
+    return False
+
+
+def roblox_update_failed(since):
+    """True if a Roblox installer run that started after `since` (a time.time()) has
+    failed. Roblox updates or repairs its install during a launch, and that fails when
+    open Roblox windows hold the files it must replace; the game then never opens."""
+    try:
+        logs = [f for f in LOG_DIR.glob("RobloxPlayerInstaller_*.log")
+                if f.stat().st_mtime >= since - 2]
+    except OSError:
+        return False
+    for f in logs:
+        try:
+            if "Reporting Installer Failure" in f.read_text(encoding="utf-8", errors="replace"):
+                return True
+        except OSError:
+            pass
     return False
 
 
@@ -2669,18 +2850,23 @@ class Engine(threading.Thread):
 
     STUB_GRACE_SEC = 20  # a new process with no game window this long is taken as the game
 
-    def pick_launched(self, acc, st, before, deadline):
+    def pick_launched(self, acc, st, before, deadline, since=None):
         """The process that ended up running this launch's game, or None.
 
         Roblox often hands the launch to its tray process: the process we started is a
         stub that hands off and exits, sometimes only after several seconds. So take the
         new process that opens a game window (and, once its log says who it is, is logged
         into this account). A new process without a game window is only accepted if it is
-        still the only one after STUB_GRACE_SEC (e.g. the window class couldn't be read)."""
+        still the only one after STUB_GRACE_SEC (e.g. the window class couldn't be read).
+        Gives up early, setting st["update_failed"], if Roblox's installer fails after `since`."""
         uid = st.get("uid")
         first_seen = {}  # pid -> when it showed up
+        st["update_failed"] = False
         while time.time() < deadline and not self.stop_evt.is_set():
             now = time.time()
+            if since is not None and roblox_update_failed(since):
+                st["update_failed"] = True
+                return None
             procs = [p for p in _roblox_procs()
                      if not _idle_tray(p) and p["pid"] not in before and is_alive(p["pid"])]
             for p in procs:
@@ -3133,9 +3319,18 @@ class Engine(threading.Thread):
         # Roblox often hands the launch to its tray process: the process we started exits
         # straight away and the game shows up in the tray process instead. So only accept
         # a process that's still alive a few seconds later.
-        st["pid"] = self.pick_launched(acc, st, before, time.time() + s["launch_timeout_sec"])
+        st["pid"] = self.pick_launched(acc, st, before, time.time() + s["launch_timeout_sec"],
+                                       since=started)
 
         if not st["pid"]:
+            if st.get("update_failed") and not self.stop_evt.is_set():
+                open_now = sum(1 for p in _roblox_procs() if p["game"])
+                self.log("Roblox tried to update or repair itself for this launch and failed, "
+                         f"because {open_now} open Roblox window(s) are using its files. Close "
+                         "every Roblox window (Kill All) so the update can finish, then start "
+                         "again.", acc["name"], "warning")
+                self.retry_later(acc, st, "Roblox update blocked by open windows")
+                return
             if not self.stop_evt.is_set():
                 # only now say the launch record may be to blame: before a launch it's just
                 # a guess, and Roblox often launches fine anyway
@@ -3906,21 +4101,15 @@ class App(tk.Tk):
         self.after(15000, self.tick_runtimes)
         self.after(5000, self.tick_stats)
         self.fps_limiter = FpsLimiter()
-        try:
-            resume_all_roblox()  # nothing left paused by a previous run that was cut short
-        except Exception:
-            pass
+        self.fps_ready = threading.Event()
+        threading.Thread(target=self.recover_fps, daemon=True).start()
         self.after(2000, self.sync_fps_caps)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.in_tray = False
         self.tray_hint_shown = False
         self.tray = TrayIcon(lambda what: self.post("tray", what))
         self.tray.start()
-        self.start_web()
         self.watcher = PresenceWatcher(self)
-        self.watcher.start()
-        threading.Thread(target=self.watch_roblox_updates, daemon=True).start()
-        threading.Thread(target=self.keep_roblox_versions, daemon=True).start()
 
         # show the window only now, fully built and at its real size (no blank flash)
         self.update_idletasks()
@@ -3929,6 +4118,10 @@ class App(tk.Tk):
         self.deiconify()
         if self.cfg["window"].get("zoomed"):
             self.state("zoomed")
+        self.after(1, self.watcher.start)
+        self.after(100, self.start_web)
+        self.after(200, lambda: threading.Thread(target=self.watch_roblox_updates, daemon=True).start())
+        self.after(500, lambda: threading.Thread(target=self.keep_roblox_versions, daemon=True).start())
 
         if not grab_singleton_mutex():
             self.write_log("WARNING: Roblox was already open when this app started. Close every Roblox "
@@ -4057,8 +4250,8 @@ class App(tk.Tk):
                            [r for r in self.tree.selection() if self.dot_tree.exists(r)]), add="+")
         frame.bind("<Configure>", lambda e: self.fit_game_column(), add="+")
         self.dot_tree.bind("<ButtonPress-1>", self.dot_click)
-        self.dot_tree.bind("<Double-1>", lambda e: (self.edit(), "break")[1])
-        self.tree.bind("<Double-1>", lambda e: self.edit())
+        self.dot_tree.bind("<Double-1>", self.edit_clicked_account)
+        self.tree.bind("<Double-1>", self.edit_clicked_account)
         self.tree.bind("<Delete>", lambda e: self.remove())
         self.tree.bind("<Control-a>", lambda e: (self.select_all(), "break")[1])
         self.tree.bind("<<TreeviewSelect>>", self.update_kill_label, add="+")
@@ -4157,16 +4350,23 @@ class App(tk.Tk):
         self.dot_tree.yview_moveto(self.tree.yview()[0])
 
     def dot_click(self, e):
-        """A click in the Online column selects that account in the main list."""
+        """Toggle the same account as a click in the main list."""
         row = self.dot_tree.identify_row(e.y)
         if row and self.tree.exists(row):
-            if e.state & 0x0004:  # Ctrl: add/remove it
-                self.tree.selection_toggle(row)
-            else:
-                self.tree.selection_set(row)
+            self.tree.selection_toggle(row)
             self.tree.focus(row)
             self.tree.focus_set()
         return "break"
+
+    def edit_clicked_account(self, e):
+        # The first click may have just deselected this account.
+        self.drag = None
+        row = e.widget.identify_row(e.y)
+        if row and self.tree.exists(row):
+            self.tree.selection_add(row)
+            self.tree.focus(row)
+            self.edit([row])
+            return "break"
 
     # ------------------------------------------------------------ reordering
     def drag_start(self, e):
@@ -4174,6 +4374,10 @@ class App(tk.Tk):
         modifier = e.state & 0x0005  # Shift / Ctrl clicks are for selecting
         if row and not modifier and self.tree.identify_region(e.x, e.y) == "cell":
             self.drag = {"row": row, "moved": False}
+            self.tree.focus_set()
+            self.tree.focus(row)
+            # Defer toggling until release so dragging keeps the selection intact.
+            return "break"
         else:
             self.drag = None
 
@@ -4206,6 +4410,8 @@ class App(tk.Tk):
         if drag and drag["moved"]:
             self.tree.configure(cursor="hand2")
             self.save_order()
+        elif drag and self.tree.identify_row(e.y) == drag["row"]:
+            self.tree.selection_toggle(drag["row"])
 
     def move_selected(self, step):
         sel = list(self.tree.selection())
@@ -4296,6 +4502,14 @@ class App(tk.Tk):
                         self.stat_store.failed(acc_id)
                 elif ev[0] == "update":
                     self.show_update(ev[1], ev[2])
+                elif ev[0] == "update_progress":
+                    self.update_progress.configure(value=ev[1])
+                    self.update_status.configure(text=f"{ev[1]}%" if ev[1] < 100 else "Verifying…")
+                elif ev[0] == "update_ready":
+                    self.quit_app()
+                elif ev[0] == "update_failed":
+                    self.update_win.destroy()
+                    messagebox.showerror("NeverIdle update", ev[1], parent=self)
                 elif ev[0] == "web_cmd":
                     self.web_command(*ev[1:])
                 elif ev[0] == "alert":
@@ -4514,8 +4728,20 @@ class App(tk.Tk):
             if self.tree.exists(i):
                 self.tree.set(i, "runtime", self.runtime_text(i))
 
+    def recover_fps(self):
+        """Recover paused windows without making the UI wait on a process scan."""
+        try:
+            resume_all_roblox()
+        except Exception:
+            pass
+        finally:
+            self.fps_ready.set()
+
     def sync_fps_caps(self):
         """Every 2 s: hand the FPS limiter each capped account's current Roblox window."""
+        if not self.fps_ready.is_set():
+            self.after(250, self.sync_fps_caps)
+            return
         want = {}
         for a in self.snapshot_accounts():
             cap, pid = a.get("fps_cap", 0), self.shown_pid(a["id"])
@@ -5694,18 +5920,62 @@ class App(tk.Tk):
                     d = r.json()
                     tag = (d.get("tag_name") or "").lstrip("vV")
                     if tag and version_tuple(tag) > version_tuple(APP_VERSION):
-                        self.post("update", tag, d.get("html_url") or
-                                  f"https://github.com/{GITHUB_REPO}/releases/latest")
+                        self.post("update", tag, d)
             except Exception:
                 pass  # offline or rate-limited: try again next launch
         threading.Thread(target=worker, daemon=True).start()
 
-    def show_update(self, tag, url):
-        import webbrowser
+    def show_update(self, tag, release):
         self.write_log(f"NeverIdle {tag} is out (you have {APP_VERSION}). Click Update in the bottom "
                        "right to download it.", level="info")
         ttk.Button(self.foot, text=f"Update to v{tag}", style="Accent.TButton", cursor="hand2",
-                   command=lambda: webbrowser.open(url)).pack(side="right", padx=(0, px(8)))
+                   command=lambda: self.confirm_update(tag, release)).pack(side="right", padx=(0, px(8)))
+
+    def confirm_update(self, tag, release):
+        message = f"Install NeverIdle v{tag}?"
+        details = "\nNeverIdle will restart after installation.\nRoblox windows will stay open."
+        win, buttons, icon, label = messagebox.layout(self, "Update NeverIdle", message + details, "question")
+        self.update_win = win
+
+        def worker():
+            folder = None
+            try:
+                folder = Path(tempfile.mkdtemp(prefix="NeverIdle-"))
+                setup = download_update(tag, release, folder, lambda n: self.post("update_progress", n))
+                start_update(setup)
+            except Exception as exc:
+                if folder:
+                    shutil.rmtree(folder, ignore_errors=True)
+                self.post("update_failed", str(exc))
+                return
+            self.post("update_ready")
+
+        def install():
+            win.unbind("<Return>")
+            win.unbind("<Escape>")
+            win.protocol("WM_DELETE_WINDOW", lambda: None)
+            win.geometry(f"{win.winfo_width()}x{win.winfo_height()}")
+            icon.configure(text="↓")
+            label.configure(text=f"Updating NeverIdle to v{tag}" + details)
+            buttons.grid_configure(sticky="ew")
+            buttons.configure(height=buttons.winfo_height())
+            buttons.pack_propagate(False)
+            for button in buttons.winfo_children():
+                button.destroy()
+            ttk.Label(buttons, text="Downloading").pack(side="left")
+            self.update_status = ttk.Label(buttons, text="0%", width=9, anchor="e", foreground=FG_DIM)
+            self.update_status.pack(side="right")
+            self.update_progress = ttk.Progressbar(buttons, style="Update.Horizontal.TProgressbar", length=px(80))
+            self.update_progress.pack(side="left", fill="x", expand=True, padx=(px(10), 0))
+            threading.Thread(target=worker, daemon=True).start()
+
+        first = ttk.Button(buttons, text="Install now", style="Accent.TButton", command=install)
+        first.pack(side="left", padx=(px(8), 0))
+        cancel = ttk.Button(buttons, text="Cancel", command=win.destroy)
+        cancel.pack(side="left", padx=(px(8), 0))
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.bind("<Return>", lambda e: cancel.invoke() if win.focus_get() == cancel else first.invoke())
+        messagebox.present(win, self, first)
 
     # --------------------------------------------------------- remote control
     def web_command(self, cmd, acc_id, who="Remote", options=None, device_id=None):
@@ -5821,9 +6091,8 @@ class App(tk.Tk):
     # ------------------------------------------------------------------ remote
     def start_web(self):
         w = self.cfg["web"]
-        if not w.get("enabled", False):
+        if self.web or not w.get("enabled", False):
             return
-        self.persist()  # saves the generated token so this PC keeps its room
         try:
             self.web = WebView(self, w.get("relay") or REMOTE_RELAY, w["token"])
         except ValueError as exc:
@@ -5852,6 +6121,7 @@ class App(tk.Tk):
             return False
         with self.lock:
             self.cfg["web"]["enabled"] = True
+            save_config(self.cfg)
         self.start_web()
         return bool(self.web)
 
@@ -6206,50 +6476,10 @@ def shutdown(lock=None):
     os._exit(0)
 
 
-def local_executable():
-    """Reuse a completed build or build beside it, never over a running executable."""
-    build = HERE / "installer" / "build.ps1"
-    dependencies = [Path(__file__), build, HERE / "requirements.txt", HERE / "logo.ico",
-                    HERE / "logo-icon.png"]
-    fingerprint = hashlib.sha256(sys.version.encode())
-    for path in dependencies:
-        fingerprint.update(hashlib.sha256(path.read_bytes()).digest())
-    prefix = fingerprint.hexdigest()[:16]
-    cache = DATA_DIR / "builds"
-    target = Path("dist", "NeverIdle", "NeverIdle.exe")
-    for folder in cache.glob(prefix + "*"):
-        if (folder / "ready").is_file() and (folder / target).is_file():
-            return folder / target
-
-    folder = cache / (prefix + uuid.uuid4().hex[:16])
-    folder.mkdir(parents=True)
-    python = Path(sys.executable).with_name("python.exe")
-    with (folder / "build.log").open("wb") as log:
-        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                        "-File", str(build), "-LocalApp", "-PythonExe", str(python),
-                        "-BuildId", folder.name], stdout=log, stderr=subprocess.STDOUT,
-                       cwd=HERE, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
-    if not (folder / target).is_file():
-        raise FileNotFoundError(folder / target)
-    (folder / "ready").touch()
-    return folder / target
-
-
-def launch_local_app():
-    try:
-        subprocess.Popen([str(local_executable()), *sys.argv[1:]], cwd=HERE)
-        return True
-    except (OSError, subprocess.CalledProcessError):
-        # Continue into the regular Python entry point if packaging is unavailable.
-        return False
-
-
 if __name__ == "__main__":
     if os.name != "nt":
         print("This only runs on Windows.")
         sys.exit(1)
-    if not FROZEN and "--source" not in sys.argv and launch_local_app():
-        sys.exit(0)
     enable_dpi_awareness()
     # own taskbar identity, so Windows shows the app logo instead of pythonw's
     try:
@@ -6263,6 +6493,8 @@ if __name__ == "__main__":
     except Exception:
         pass  # worst case it starts fresh; the old files are still where they were
     app = App()
+    if not FROZEN and "--source" not in sys.argv:
+        app.after(1000, lambda: threading.Thread(target=prepare_local_app, daemon=True).start())
     if "--minimized" in sys.argv:  # started with Windows
         if app.cfg["settings"].get("close_to_tray"):
             app.hide_to_tray(quiet=True)

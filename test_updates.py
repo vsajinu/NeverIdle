@@ -1,7 +1,60 @@
+import hashlib
+import io
+import tempfile
 import unittest
+import zipfile
+from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 import rejoiner_gui as app
+
+
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        get = patch.object(app.requests, "get")
+        self.response = get.start().return_value.__enter__.return_value
+        self.addCleanup(get.stop)
+        self.name = "NeverIdle-Setup-99.0.0"
+        self.asset = {"browser_download_url":
+                      f"https://github.com/{app.GITHUB_REPO}/releases/download/v99.0.0/{self.name}.zip"}
+        self.prepare(self.name + ".exe")
+
+    def prepare(self, filename):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr(filename, b"test setup")
+        raw = data.getvalue()
+        self.asset.update(size=len(raw), digest="sha256:" + hashlib.sha256(raw).hexdigest())
+        self.response.iter_content.return_value = [raw[:10], raw[10:]]
+
+    def download(self):
+        self.progress = Mock()
+        return app.download_update("99.0.0", {"assets": [self.asset]}, self.folder, self.progress)
+
+    def test_verified_setup(self):
+        self.assertEqual(self.download().read_bytes(), b"test setup")
+        self.progress.assert_called_with(100)
+
+    def test_invalid_checksum(self):
+        self.asset["digest"] = "sha256:" + "0" * 64
+        with self.assertRaises(ValueError):
+            self.download()
+        self.assertFalse(list(self.folder.iterdir()))
+
+    def test_wrong_filename(self):
+        self.prepare("other.exe")
+        with self.assertRaises(ValueError):
+            self.download()
+        self.assertFalse(list(self.folder.iterdir()))
+
+    def test_unexpected_url(self):
+        self.asset["browser_download_url"] = "https://example.org/setup.zip"
+        with self.assertRaises(ValueError):
+            self.download()
+        self.response.iter_content.assert_not_called()
 
 
 class UpdateTests(unittest.TestCase):

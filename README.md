@@ -5,7 +5,9 @@
 
 ## Download
 
-To download, click on [releases](https://github.com/vsajinu/NeverIdle/releases) and download the latest zip (usually at the top), once it's downloaded extract it onto a folder on your desktop somewhere and then run it.
+Open the [latest release](https://github.com/vsajinu/NeverIdle/releases/latest) and download the **NeverIdle-Setup** `.exe` under **Assets**. Run it to install NeverIdle.
+
+If only the setup ZIP is available, right-click it and choose **Extract All**. Open the extracted folder and run **NeverIdle-Setup**. Windows may show a generic icon while browsing the ZIP.
 
 ## Your accounts are stored on your PC
 
@@ -44,9 +46,9 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 | Start With Windows | Opens NeverIdle when you sign in, and can start rejoining on its own, so it runs unattended after a restart |
 | Close Settings | Choose whether the close button minimizes NeverIdle to the tray or exits it |
 | Setup Wizard | Walks you through adding accounts and picking startup options on first launch |
-| Update Notifications | An **Update** button appears when a new version is released |
+| In-app Updates | Click **Update**, then **Install now** to download and verify the installer. NeverIdle restarts and leaves Roblox windows open. |
 
-## Preview (Version 1.2.6)
+## Preview (Version 1.2.7)
 
 ![NeverIdle showing eight accounts, six online, with usernames and process IDs hidden](docs/neveridle-1.2.5.png)
 
