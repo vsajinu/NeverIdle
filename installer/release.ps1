@@ -43,10 +43,9 @@ $t = ([regex]'(?m)^## Preview \(Version [\d.]+\)').Replace($t, "## Preview (Vers
 
 # 2. build the exe + installer
 & "$PSScriptRoot\build.ps1"
-$setup = (Resolve-Path "$PSScriptRoot\output\NeverIdle-Setup-$Version.exe").Path
 $archive = (Resolve-Path "$PSScriptRoot\output\NeverIdle-Setup-$Version.zip").Path
 
-if ($DryRun) { Write-Host "Dry run: built $setup and $archive - nothing pushed."; exit 0 }
+if ($DryRun) { Write-Host "Dry run: built $archive - nothing pushed."; exit 0 }
 
 # 3. commit + push everything (config.json and build output are git-ignored), tagged
 git -C $root add -A
@@ -59,6 +58,6 @@ git -C $root push origin $tag
 if ($LASTEXITCODE) { throw "git push (tag) failed" }
 
 # 4. public release with the installer
-gh release create $tag $setup $archive --repo vsajinu/NeverIdle --verify-tag --title "NeverIdle $Version" --notes "$Message`n`nDownload and run NeverIdle-Setup-$Version.exe to install NeverIdle. If you choose the ZIP, extract it first."
+gh release create $tag $archive --repo vsajinu/NeverIdle --verify-tag --title "NeverIdle $Version" --notes "$Message`n`nDownload NeverIdle-Setup-$Version.zip, choose Extract All, then run NeverIdle-Setup-$Version.exe from the extracted folder."
 if ($LASTEXITCODE) { throw "gh release create failed" }
 Write-Host "Released NeverIdle ${Version}: https://github.com/vsajinu/NeverIdle/releases/tag/$tag"

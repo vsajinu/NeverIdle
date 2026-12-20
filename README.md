@@ -5,9 +5,7 @@
 
 ## Download
 
-Open the [latest release](https://github.com/vsajinu/NeverIdle/releases/latest) and download the **NeverIdle-Setup** `.exe` under **Assets**. Run it to install NeverIdle.
-
-If only the setup ZIP is available, right-click it and choose **Extract All**. Open the extracted folder and run **NeverIdle-Setup**. Windows may show a generic icon while browsing the ZIP.
+Open the [latest release](https://github.com/vsajinu/NeverIdle/releases/latest) and download the **NeverIdle-Setup** ZIP under **Assets**. Right-click the ZIP, choose **Extract All**, then run the installer in the extracted folder.
 
 ## Your accounts are stored on your PC
 

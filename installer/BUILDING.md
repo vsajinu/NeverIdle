@@ -23,7 +23,7 @@ It does everything, in order:
 1. Sets `APP_VERSION` in `rejoiner_gui.py` to the new version (and the README's top preview heading).
 2. Builds `NeverIdle.exe` and the installer, zipped as `installer\output\NeverIdle-Setup-1.0.1.zip`.
 3. Commits all changes with your message, tags it `v1.0.1` and pushes to `vsajinu/NeverIdle`.
-4. Publishes release `v1.0.1` with the setup EXE for direct downloads and the same installer in a ZIP for in-app updates.
+4. Publishes release `v1.0.1` with a single installer ZIP for downloads and in-app updates.
 
 Everyone running NeverIdle sees an **Update to v1.0.1** button the next time they open it.
 
