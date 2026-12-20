@@ -46,7 +46,7 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 | Setup Wizard | Walks you through adding accounts and picking startup options on first launch |
 | Update Notifications | An **Update** button appears when a new version is released |
 
-## Preview (Version 1.2.5)
+## Preview (Version 1.2.6)
 
 ![NeverIdle showing eight accounts, six online, with usernames and process IDs hidden](docs/neveridle-1.2.5.png)
 

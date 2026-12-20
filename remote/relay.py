@@ -1015,16 +1015,36 @@ $('discord').onclick = () => {
   $('more').onclick = () => { $('panel').close(); send('discord','Continue on the PC.'); };
 };
 
-let ticking = false;
-async function tick() {
-  if (ticking) return;   // one request at a time
+let ticking = false, fastDots = false, nextFull = 0, refreshPending = false;
+async function tick(quick = false) {
+  if (ticking) {
+    if (!quick) refreshPending = true;
+    return;
+  }
   ticking = true;
   try {
     if (!pcOnline) return;
+    if (quick && fastDots && performance.now() < nextFull) {
+      if (document.hidden || !$('v-home').classList.contains('on')) return;
+      const reply = await api('dots', {});
+      if (reply?.status !== 200) { fastDots = false; return; }
+      const dots = reply.body.dots;
+      for (const row of $('accs').querySelectorAll('.acc')) {
+        const state = dots[row.dataset.id];
+        const dot = row.querySelector('.dot');
+        if (state && !dot.classList.contains(state)) {
+          dot.className = 'dot ' + state;
+          nextFull = 0;
+        }
+      }
+      return;
+    }
     const monitor = !document.hidden && $('v-monitor').classList.contains('on');
+    nextFull = performance.now() + 2000;
     const r = await api('state', {monitor});
     if (!r || r.status !== 200) throw new Error('bad response');
     const d = r.body;
+    fastDots = !!d.fastDots;
     failed = 0; $('msg').style.display = 'none';
     $('state').textContent = paired.pc;
     $('state').className = 'pill' + (d.running ? ' live' : '');
@@ -1035,12 +1055,17 @@ async function tick() {
     if (monitor && $('v-monitor').classList.contains('on')) renderMonitor(d.monitor);
   } catch (e) {
     if (++failed >= 2) showMsg("The PC isn't answering. Is NeverIdle still open?");
-  } finally { ticking = false; }
+  } finally {
+    ticking = false;
+    if (refreshPending) { refreshPending = false; tick(); }
+  }
 }
 function showMsg(t) { $('msg').textContent = t; $('msg').style.display = 'block'; }
 if (hp.has('stats')) document.querySelector('[data-v=stats]').click();
 if (qrCode || !paired) showPair(); else connect();
-setInterval(tick, 2000);
+setInterval(() => {
+  if (fastDots || performance.now() >= nextFull) tick(true);
+}, 500);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && paired) { connect(); tick(); } });
 })().catch(() => { document.body.textContent = 'Remote could not start. Allow site storage and reload.'; });
 </script>

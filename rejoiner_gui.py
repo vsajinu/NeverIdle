@@ -53,7 +53,7 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.2.5"
+APP_VERSION = "1.2.6"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
 FROZEN = getattr(sys, "frozen", False)  # running as the installed NeverIdle.exe
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
@@ -70,7 +70,8 @@ USER_URL = "https://users.roblox.com/v1/users/authenticated"
 SHARE_URL = "https://apis.roblox.com/sharelinks/v1/resolve-link"
 PLACE_LAUNCHER = "https://assetgame.roblox.com/game/PlaceLauncher.ashx"
 PRESENCE_URL = "https://presence.roblox.com/v1/presence/users"
-PRESENCE_EVERY_SEC = 20  # how often the in-game dots refresh
+PRESENCE_EVERY_SEC = 20  # network checks only
+LOCAL_SCAN_SEC = 0.25
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 
 DEFAULT_SETTINGS = {
@@ -1273,15 +1274,17 @@ class DiscordAlerts:
             pass  # a flood of alerts: drop the extra ones
 
     def run(self):
+        session = requests.Session()
         while True:
             webhook, payload, done = self.q.get()
             ok, why = False, ""
             for _ in range(3):
                 try:
-                    r = requests.post(webhook, json=payload, timeout=10,
-                                      headers={"User-Agent": f"NeverIdle/{APP_VERSION}"})
+                    r = session.post(webhook, json=payload, timeout=10,
+                                     headers={"User-Agent": f"NeverIdle/{APP_VERSION}"})
                     if r.status_code == 429:  # rate limited: wait as long as Discord says
-                        time.sleep(min(float(r.json().get("retry_after", 2)), 30))
+                        why = "Discord rate limited this webhook"
+                        time.sleep(max(0, float(r.json().get("retry_after", 2))))
                         continue
                     ok = r.ok
                     why = "" if ok else ("the webhook was deleted" if r.status_code == 404
@@ -1291,7 +1294,11 @@ class DiscordAlerts:
                 break
             if done:
                 self.app.post("discord_sent", done, ok, why)
-            time.sleep(1.2)
+            if ok and r.headers.get("X-RateLimit-Remaining") == "0":
+                try:
+                    time.sleep(max(0, float(r.headers.get("X-RateLimit-Reset-After", 1))))
+                except ValueError:
+                    time.sleep(1)
 
 
 class DiscordPresence:
@@ -2224,7 +2231,7 @@ class WebView:
         summary, per_account = app.stats_summary()
         settings = app.get_settings()
         return {"running": app.engine is not None,
-                "control": control, "desktop": True, "hidden": app.cfg["hide_usernames"],
+                "control": control, "desktop": True, "fastDots": True, "hidden": app.cfg["hide_usernames"],
                 "preferences": {"interval": settings["check_interval_sec"],
                                 "gap": settings["seconds_between_launches"],
                                 "auto": bool(settings.get("auto_start")),
@@ -2242,6 +2249,9 @@ class WebView:
         """One decrypted request from a paired device -> (status, body)."""
         control = dev.get("role") == "control"
         op = req.get("op")
+        if op == "dots":
+            return 200, {"dots": {a["id"]: self.app.presence.get(a["id"], "offline")
+                                  for a in self.app.snapshot_accounts()}}
         if op == "state":
             try:
                 data = self.state(control=control)
@@ -2606,6 +2616,9 @@ class Engine(threading.Thread):
         self.app = app
         self.stop_evt = threading.Event()
         self.cmds = queue.Queue()
+        self.wake = threading.Event()
+        self.notice_lock = threading.Lock()
+        self.pending = set()
         self.state = {}
         self.others = {}  # pid -> log scan state for windows not tied to an account
 
@@ -2772,6 +2785,69 @@ class Engine(threading.Thread):
     def settings(self):
         return self.app.get_settings()
 
+    def command(self, cmd, acc_id):
+        self.cmds.put((cmd, acc_id))
+        self.wake.set()
+
+    def notify_loss(self, acc, st, pid, kind, detail=None):
+        """The fast log watcher and regular checks can see the same loss."""
+        with self.notice_lock:
+            if (self.stop_evt.is_set() or not pid or st["pid"] != pid
+                    or st.get("notified") == pid):
+                return
+            st["notified"] = pid
+            self.app.post("alert", kind, acc["name"], detail)
+
+    def observe(self, acc, windows, closed_pid=None):
+        """Only signal the launch thread. Never launch or terminate from the watcher."""
+        key = acc["id"]
+        st = self.state.get(key)
+        if not st or not acc["enabled"] or self.stop_evt.is_set():
+            return
+        pid = st.get("watching")
+        if not pid or pid != st["pid"] or pid in KILLED_PIDS:
+            return
+        info = windows.get(pid)
+        if info is None:
+            if is_alive(pid):
+                return  # still loading, or a temporarily hidden window
+            if closed_pid == pid:
+                self.notify_loss(acc, st, pid, "crash")
+        elif info["uid"] != st["uid"] or not info["uid"]:
+            return
+        elif info["dc"] > info["join"] and info["dc"] >= st["log_pos"]:
+            self.notify_loss(acc, st, pid, "disconnect", disconnect_detail(info["reason"]))
+        elif not (st["down"] and info["join"] >= st["log_pos"]
+                  and info["join"] > max(info["dc"], info["home"])):
+            return
+        # Launch cooldowns still apply, but do not delay the notification.
+        recovered = info and info["join"] > max(info["dc"], info["home"])
+        if recovered or time.time() >= st["next_try"]:
+            with self.notice_lock:
+                if key not in self.pending:
+                    self.pending.add(key)
+                    self.wake.set()
+
+    def wait_for_changes(self, seconds):
+        """Respond to priority events between full scans without speeding up hung checks."""
+        deadline = time.monotonic() + seconds
+        while not self.stop_evt.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not self.wake.wait(remaining):
+                return
+            self.wake.clear()
+            if self.stop_evt.is_set():
+                return
+            self.handle_cmds()
+            with self.notice_lock:
+                pending, self.pending = self.pending, set()
+            for acc in self.app.snapshot_accounts():
+                if self.stop_evt.is_set():
+                    return
+                key = acc["id"]
+                if acc["enabled"] and (key in pending or self.state.get(key, {}).get("force")):
+                    self.check(acc, urgent=True)
+
     # -- main loop
     def run(self):
         self.log("Auto-rejoin started.", level="info")
@@ -2796,7 +2872,7 @@ class Engine(threading.Thread):
             if time.time() >= next_heartbeat and not self.stop_evt.is_set():
                 next_heartbeat = time.time() + HEARTBEAT_SEC
                 self.heartbeat()
-            self.wait(self.settings()["check_interval_sec"])
+            self.wait_for_changes(self.settings()["check_interval_sec"])
         self.log("Auto-rejoin stopped. Open Roblox windows were left running.", level="info")
 
     def heartbeat(self):
@@ -2858,7 +2934,7 @@ class Engine(threading.Thread):
             pid, path, text, size = windows.pop(uid)
             join, dc, home, _ = log_marks(text, patterns)
             if join >= 0 and join > max(dc, home):
-                st.update(pid=pid, log_path=path, log_pos=size,
+                st.update(pid=pid, watching=pid, log_path=path, log_pos=size,
                           in_game=True, hung=0, launched_at=time.time(), next_try=0)
                 self.status(acc["id"], "Running (was already in game)", pid=pid)
                 self.log(f"Already in game (PID {pid}) - leaving it alone.", acc["name"], "success")
@@ -2887,7 +2963,7 @@ class Engine(threading.Thread):
                 st.update(pid=None, log_path=None, log_pos=0)
                 self.status(acc_id, "Closed (disabled)", pid=None)
 
-    def check(self, acc):
+    def check(self, acc, urgent=False):
         st = self.st(acc["id"])
         if st["force"]:
             st["force"] = False
@@ -2897,10 +2973,13 @@ class Engine(threading.Thread):
             self.launch(acc, st, "Rejoin requested")
             return
 
-        if time.time() < st["next_try"]:
+        cooling = time.time() < st["next_try"]
+        if cooling and not (urgent and st["down"] and st.get("watching") == st["pid"] and st["pid"]):
             return
 
         if not is_alive(st["pid"]):
+            if cooling:
+                return
             # Roblox often hands a launch to another process (its tray process), and the
             # one we picked was only the hand-off stub. If the account's game is running
             # in another window, follow that one instead of killing it as a "duplicate".
@@ -2908,6 +2987,7 @@ class Engine(threading.Thread):
             if moved:
                 st.update(pid=moved, log_path=find_log_for_pid(moved), hung=0)
                 st["log_pos"] = self.launch_log_start(st)
+                st["watching"] = moved
                 self.status(acc["id"], "Running", pid=moved)
                 return
             self.launch(acc, st, "Window closed or crashed" if st["pid"] else None)
@@ -2915,7 +2995,18 @@ class Engine(threading.Thread):
 
         if not st["log_path"]:
             st["log_path"] = find_log_for_pid(st["pid"])
+        old_pos = st["log_pos"]
         text = self.read_new_log(st)
+
+        join, dc, home, dc_text = log_marks(text, self.app.patterns())
+        if cooling and join <= max(dc, home):
+            # Only a confirmed recovery may be consumed during the launch cooldown.
+            st["log_pos"] = old_pos
+            return
+        if dc > join:
+            self.notify_loss(acc, st, st["pid"], "disconnect", disconnect_detail(dc_text))
+            self.restart(acc, st, f"Disconnected ({dc_text})")
+            return
 
         # Kicked back to the Roblox app home page (or never left it)?
         stages = STAGE_RE.findall(text)
@@ -2937,11 +3028,7 @@ class Engine(threading.Thread):
             self.restart(acc, st, "Never got into the game")
             return
 
-        join, dc, _, dc_text = log_marks(text, self.app.patterns())
-        if dc > join:
-            kill(st["pid"])
-            self.wait(2)
-            self.launch(acc, st, f"Disconnected ({dc_text})")
+        if urgent:
             return
 
         if window_hung(st["pid"]):
@@ -3002,12 +3089,12 @@ class Engine(threading.Thread):
                     else "disconnect" if reason.startswith("Disconnected") else None)
             if kind:
                 detail = disconnect_detail(reason) if kind == "disconnect" else None
-                self.app.post("alert", kind, acc["name"], detail)
+                self.notify_loss(acc, st, st["pid"], kind, detail)
             level = ("info" if reason == "Rejoin requested" else
                      "warning" if reason.startswith(("Sitting", "Never")) else "error")
             self.log(f"{reason}.", acc["name"], level)
             self.log("Rejoining...", acc["name"], "retry")
-        st.update(pid=None, log_path=None, log_pos=0, hung=0, in_game=False,
+        st.update(pid=None, watching=None, notified=None, log_path=None, log_pos=0, hung=0, in_game=False,
                   launched_at=time.time())
 
         if not acc.get("place_id"):
@@ -3083,6 +3170,7 @@ class Engine(threading.Thread):
         if st["down"]:
             st["awaiting"] = True
         st["next_try"] = time.time() + s["min_seconds_between_rejoins"]
+        st["watching"] = st["pid"]
         game = self.app.cfg["game_names"].get(str(acc["place_id"])) or f"place {acc['place_id']}"
         where = f"{game} (private server)" if acc.get("link_code") else game
         self.status(acc["id"], "Running" if st["log_path"] else "Running (crash detection only)", pid=st["pid"])
@@ -3114,17 +3202,58 @@ class PresenceWatcher(threading.Thread):
         self.last = {}      # account id -> state last posted
         self.uid_pid = {}   # user id -> this PC's window for that account (in game preferred)
         self.last_pid = {}  # account id -> window pid last posted
-        self.killed = {}    # user id -> when its window here was killed
+        self.closed = {}  # account -> (monotonic close time, pid), masks stale API responses
+        self.remote = {}
+        self.network_wake = threading.Event()
+        self.known = None
+        self.retry_log = {}
         KILL_WAKE.append(self.wake)
 
     def run(self):
+        threading.Thread(target=self.network_loop, daemon=True).start()
         while not self.stop_evt.is_set():
+            self.wake.clear()
             try:
                 self.scan()
             except Exception:
-                pass  # never let a hiccup kill the dots
-            self.wake.wait(PRESENCE_EVERY_SEC)
-            self.wake.clear()
+                pass  # keep watching after a transient Windows error
+            self.wake.wait(LOCAL_SCAN_SEC)
+
+    def network_loop(self):
+        """Never block local window tracking on identity, presence or tray cleanup."""
+        while not self.stop_evt.is_set():
+            self.network_wake.clear()
+            accounts = self.app.snapshot_accounts()
+            for acc in accounts:
+                if self.stop_evt.is_set():
+                    return
+                cookie = acc["cookie"]
+                uid = self.uid_for(cookie)
+                real = self.names.get(cookie)
+                if real and real != acc["name"]:
+                    self.app.post("rename", acc["id"], real)
+            self.wake.set()
+            for acc in accounts:
+                if self.stop_evt.is_set():
+                    return
+                uid = self.uids.get(acc["cookie"])
+                if uid is None or uid in self.uid_pid:
+                    continue
+                started = time.monotonic()
+                try:
+                    kind = get_presence(acc["cookie"], uid)
+                except Exception:
+                    continue
+                state = {1: "online", 2: "game", 3: "online"}.get(kind, "offline")
+                self.remote[uid] = (started, state)
+                self.wake.set()
+            try:
+                n = clear_roblox_tray()
+                if n:
+                    self.app.post("log", f"Cleared {n} leftover Roblox tray process(es).", None)
+            except Exception:
+                pass
+            self.network_wake.wait(PRESENCE_EVERY_SEC)
 
     def uid_for(self, cookie):
         if cookie in self.uids:
@@ -3146,97 +3275,102 @@ class PresenceWatcher(threading.Thread):
         for pid, t in list(KILLED_PIDS.items()):
             if now - t > 60:
                 KILLED_PIDS.pop(pid, None)
-        pids = [p for p in roblox_pids() if p not in KILLED_PIDS]  # may linger a moment after kill
-        for pid in list(self.windows):
-            if pid not in pids:
-                uid = self.windows.pop(pid)["uid"]
-                if pid in KILLED_PIDS and uid is not None:
-                    self.killed[uid] = KILLED_PIDS[pid]
+        # A closed window can leave a running tray process. Track actual game windows.
+        pids = {pid for _, pid in game_windows() if pid not in KILLED_PIDS}
+        for pid in self.windows.keys() - pids:
+            del self.windows[pid]
+        for pid in self.retry_log.keys() - pids:
+            del self.retry_log[pid]
         patterns = self.app.patterns()
         result = {}
         uid_pid = {}
         for pid in pids:
             info = self.windows.get(pid)
-            if not info:
-                path = find_log_for_pid(pid)
+            if info is None:
+                if now < self.retry_log.get(pid, 0):
+                    continue
+                self.retry_log[pid] = now + 1
+                path = find_log_for_pid(pid) if is_alive(pid) else None
                 if not path:
                     continue
                 info = self.windows[pid] = {"path": path, "pos": 0, "uid": None,
-                                            "join": -1, "dc": -1, "home": -1}
+                                            "join": -1, "dc": -1, "home": -1, "reason": ""}
             try:
-                with open(info["path"], "rb") as f:
-                    f.seek(info["pos"])
-                    chunk = f.read()
+                self.update_log(info, patterns)
             except OSError:
-                continue
-            base, info["pos"] = info["pos"], info["pos"] + len(chunk)
-            text = chunk.decode("utf-8", "ignore")
-            uid = last_userid(text)
-            if uid:
-                info["uid"] = uid  # latest login (a tray process can switch account)
-            for m in IN_GAME_RE.finditer(text):
-                info["join"] = base + m.start()
-            for m in STAGE_RE.finditer(text):
-                if m.group(1) in APP_HOME_STAGES:
-                    info["home"] = base + m.start()
-            for p in patterns:
-                for m in p.finditer(text):
-                    info["dc"] = max(info["dc"], base + m.start())
-            if info["uid"] is not None:
+                pass  # retain the last known state if the file is temporarily locked
+            uid = info["uid"]
+            if uid is not None:
                 in_game = info["join"] > max(info["dc"], info["home"])
-                if in_game or not result.get(info["uid"]):
-                    uid_pid[info["uid"]] = pid
-                result[info["uid"]] = result.get(info["uid"], False) or in_game
+                if in_game or uid not in uid_pid:
+                    uid_pid[uid] = pid
+                result[uid] = result.get(uid, False) or in_game
         self.uid_pid = uid_pid
         return result
 
+    @staticmethod
+    def update_log(info, patterns):
+        path = info["path"]
+        size = path.stat().st_size
+        if size == info["pos"]:
+            return
+        if size < info["pos"]:
+            info.update(pos=0, uid=None, join=-1, dc=-1, home=-1, reason="", tail=b"")
+        with path.open("rb") as f:
+            f.seek(info["pos"])
+            chunk = f.read()
+        # Keep a short overlap for messages split between two writes.
+        tail = info.get("tail", b"")
+        base = info["pos"] - len(tail)
+        raw = tail + chunk
+        info["pos"] += len(chunk)
+        info["tail"] = raw[-256:]
+        # Log markers are ASCII. One character per byte keeps offsets comparable
+        # with the engine's binary log cursor even after non-ASCII chat messages.
+        text = raw.decode("latin1")
+        uid = last_userid(text)
+        if uid and uid != info["uid"]:
+            info.update(uid=uid, join=-1, dc=-1, home=-1, reason="")
+            start = list(USERID_RE.finditer(text))[-1].start()
+            base += start
+            text = text[start:]
+        join, dc, home, reason = log_marks(text, patterns)
+        if join >= 0:
+            info["join"] = max(info["join"], base + join)
+        if home >= 0:
+            info["home"] = max(info["home"], base + home)
+        if dc >= 0 and base + dc >= info["dc"]:
+            info.update(dc=base + dc, reason=reason)
+
     def scan(self):
+        accounts = self.app.snapshot_accounts()
+        cookies = {a["cookie"] for a in accounts}
+        if self.known is not None and cookies - self.known:
+            self.network_wake.set()
+        self.known = cookies
         local = self.local_windows()
-        now = time.time()
-        later = []  # accounts that need the (slow) presence API: done after the local ones
-        for acc in self.app.snapshot_accounts():
-            if self.stop_evt.is_set():
-                return
-            uid = self.uid_for(acc["cookie"])
-            real = self.names.get(acc["cookie"])
-            if real and acc["name"] != real:
-                self.app.post("rename", acc["id"], real)  # always show the Roblox username
+        now = time.monotonic()
+        engine = self.app.engine
+        for acc in accounts:
+            key = acc["id"]
+            uid = self.uids.get(acc["cookie"])
+            closed_pid = None
             if uid in local:
-                self.killed.pop(uid, None)  # has a window again
-            if uid is None:
-                self.publish(acc, uid, "offline")
-            elif local.get(uid):
-                self.publish(acc, uid, "game")
-            elif now - self.killed.get(uid, 0) < KILL_GRACE_SEC and uid not in local:
-                self.publish(acc, uid, "offline")  # we just closed it: don't wait for Roblox
-                later.append((acc, uid))           # ...but drop the grace once Roblox agrees
+                self.closed.pop(key, None)
+                state = "game" if local[uid] else "online"
             else:
-                later.append((acc, uid))
-        for acc, uid in later:
-            if self.stop_evt.is_set():
-                return
-            try:
-                kind = get_presence(acc["cookie"], uid)
-                state = {1: "online", 2: "game", 3: "online"}.get(kind, "offline")  # Studio counts as online
-            except Exception:
-                # API down / rate limited: keep the last dot rather than blink it off
-                state = self.last.get(acc["id"], "online" if uid in local else "offline")
-            if uid in self.killed:
-                if state == "offline":
-                    self.killed.pop(uid, None)
-                continue  # still in the grace window: stays offline
-            if state == "offline" and uid in local:
-                state = "online"  # window open here but not in a game (yet)
+                if self.last_pid.get(key) is not None:
+                    self.closed[key] = (now, self.last_pid[key])
+                sampled, state = self.remote.get(uid, (0, "offline"))
+                if key in self.closed:
+                    closed, closed_pid = self.closed[key]
+                    if sampled < closed or (state != "offline" and now - closed < KILL_GRACE_SEC):
+                        state = "offline"
+                    else:
+                        self.closed.pop(key, None)
             self.publish(acc, uid, state)
-        # every check: Roblox leaves a tray process behind on many launches, so they'd
-        # pile up again otherwise
-        try:
-            n = clear_roblox_tray()
-            if n:
-                self.app.post("log", f"Cleared {n} leftover Roblox tray process(es) "
-                                     f"from the system tray.", None)
-        except Exception:
-            pass
+            if engine:
+                engine.observe(acc, self.windows, closed_pid)
 
     def publish(self, acc, uid, state):
         if self.last.get(acc["id"]) != state:
@@ -3768,7 +3902,7 @@ class App(tk.Tk):
         self.build_ui()
         self.refresh_tree()
         self.set_running(False)
-        self.after(200, self.drain)
+        self.after(50, self.drain)
         self.after(15000, self.tick_runtimes)
         self.after(5000, self.tick_stats)
         self.fps_limiter = FpsLimiter()
@@ -4172,6 +4306,8 @@ class App(tk.Tk):
                     self.on_remote_pair(*ev[1:])
                 elif ev[0] == "window":
                     _, acc_id, pid = ev
+                    if self.pids.get(acc_id) == self.win_pid.get(acc_id):
+                        self.pids.pop(acc_id, None)
                     self.win_pid[acc_id] = pid
                     self.update_runtime(acc_id)
                     if self.tree.exists(acc_id):
@@ -4192,7 +4328,7 @@ class App(tk.Tk):
             self.engine = None
             self.set_running(False)
             self.reset_statuses()
-        self.after(200, self.drain)
+        self.after(50, self.drain)
 
     # ------------------------------------------------------------------- view
     def shown_name(self, name):
@@ -5371,7 +5507,7 @@ class App(tk.Tk):
             if on:
                 self.toggle_ids(on)
             for a, _ in targets:
-                self.engine.cmds.put(("close", a["id"]))
+                self.engine.command("close", a["id"])
         for a, pid in targets:
             kill(pid)
             self.write_log("Killed its Roblox window" + (" (and disabled it)." if self.engine else "."),
@@ -5448,6 +5584,7 @@ class App(tk.Tk):
     def stop(self):
         if self.engine:
             self.engine.stop_evt.set()
+            self.engine.wake.set()
             self.write_log("Stopping... (finishes the current launch first)")
             self.stop_btn.configure(state="disabled")
 
@@ -5478,7 +5615,7 @@ class App(tk.Tk):
     def rejoin_ids(self, sel):
         if self.engine:  # auto-rejoin is on: let it do it, so it keeps watching them
             for i in sel:
-                self.engine.cmds.put(("rejoin", i))
+                self.engine.command("rejoin", i)
             self.write_log(f"Rejoin queued for {len(sel)} account(s).")
             return
         # auto-rejoin is off: just launch the selected games, nothing else is turned on
@@ -5676,7 +5813,7 @@ class App(tk.Tk):
                 self.toggle_ids([acc_id])
             pid = self.pids.get(acc_id) or self.win_pid.get(acc_id)
             if self.engine:
-                self.engine.cmds.put(("close", acc_id))
+                self.engine.command("close", acc_id)
             if pid:
                 kill(pid)
             self.write_log(f"Closed from {who} (and disabled, so it stays closed).", name, "warning")
@@ -6022,6 +6159,7 @@ class App(tk.Tk):
         watcher and Remote, then end the process. Roblox windows stay open."""
         if self.engine:
             self.engine.stop_evt.set()
+            self.engine.wake.set()
         if getattr(self, "oneshot_stop", None):
             self.oneshot_stop.set()
         try:
@@ -6029,6 +6167,7 @@ class App(tk.Tk):
         except Exception:
             pass
         self.watcher.stop_evt.set()
+        self.watcher.network_wake.set()
         self.watcher.wake.set()
         try:
             if self.web:
