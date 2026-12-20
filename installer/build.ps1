@@ -5,7 +5,8 @@
 #   powershell -ExecutionPolicy Bypass -File build.ps1
 #
 # Needs: Python with the app's requirements + pyinstaller, and Inno Setup 6.
-param([switch]$LocalApp, [string]$PythonExe = "python")
+param([switch]$LocalApp, [string]$PythonExe = "python",
+      [ValidatePattern('^[a-f0-9]{32}$')][string]$BuildId = [guid]::NewGuid().ToString("N"))
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $src = (Resolve-Path "..").Path  # repo root: rejoiner_gui.py, logo.ico, requirements.txt
@@ -15,9 +16,9 @@ $m = Select-String -Path "$src\rejoiner_gui.py" -Pattern '^APP_VERSION = "([\d.]
 if (-not $m) { throw "APP_VERSION not found in rejoiner_gui.py" }
 $version = $m.Matches[0].Groups[1].Value
 Write-Host "Building NeverIdle $version from $src"
-$build = "build"
+$build = Join-Path $PSScriptRoot "build"
 if ($LocalApp) {
-    $build = "build\local"
+    $build = Join-Path $env:LOCALAPPDATA "NeverIdle\builds\$BuildId"
 }
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 
@@ -44,7 +45,7 @@ if ($LASTEXITCODE) { throw "pip failed" }
 & $PythonExe -m PyInstaller --noconfirm --clean --windowed --name NeverIdle `
     --icon "$src\logo.ico" `
     --add-data "$src\logo.ico;." --add-data "$src\logo-icon.png;." `
-    --version-file "$PSScriptRoot\$build\version_info.txt" `
+    --version-file "$build\version_info.txt" `
     --distpath "$build\dist" --workpath "$build\work" --specpath $build `
     "$src\rejoiner_gui.py"
 if ($LASTEXITCODE) { throw "PyInstaller failed" }

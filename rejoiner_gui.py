@@ -6206,31 +6206,49 @@ def shutdown(lock=None):
     os._exit(0)
 
 
-def launch_local_app():
-    """Run source checkouts under their own Windows executable and file description."""
+def local_executable():
+    """Reuse a completed build or build beside it, never over a running executable."""
     build = HERE / "installer" / "build.ps1"
-    exe = build.parent / "build" / "local" / "dist" / "NeverIdle" / "NeverIdle.exe"
     dependencies = [Path(__file__), build, HERE / "requirements.txt", HERE / "logo.ico",
                     HERE / "logo-icon.png"]
-    if not exe.exists() or any(p.stat().st_mtime_ns > exe.stat().st_mtime_ns for p in dependencies):
-        python = Path(sys.executable).with_name("python.exe")
+    fingerprint = hashlib.sha256(sys.version.encode())
+    for path in dependencies:
+        fingerprint.update(hashlib.sha256(path.read_bytes()).digest())
+    prefix = fingerprint.hexdigest()[:16]
+    cache = DATA_DIR / "builds"
+    target = Path("dist", "NeverIdle", "NeverIdle.exe")
+    for folder in cache.glob(prefix + "*"):
+        if (folder / "ready").is_file() and (folder / target).is_file():
+            return folder / target
+
+    folder = cache / (prefix + uuid.uuid4().hex[:16])
+    folder.mkdir(parents=True)
+    python = Path(sys.executable).with_name("python.exe")
+    with (folder / "build.log").open("wb") as log:
         subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                        "-File", str(build), "-LocalApp", "-PythonExe", str(python)],
+                        "-File", str(build), "-LocalApp", "-PythonExe", str(python),
+                        "-BuildId", folder.name], stdout=log, stderr=subprocess.STDOUT,
                        cwd=HERE, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
-    subprocess.Popen([str(exe), *sys.argv[1:]], cwd=HERE)
+    if not (folder / target).is_file():
+        raise FileNotFoundError(folder / target)
+    (folder / "ready").touch()
+    return folder / target
+
+
+def launch_local_app():
+    try:
+        subprocess.Popen([str(local_executable()), *sys.argv[1:]], cwd=HERE)
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        # Continue into the regular Python entry point if packaging is unavailable.
+        return False
 
 
 if __name__ == "__main__":
     if os.name != "nt":
         print("This only runs on Windows.")
         sys.exit(1)
-    if not FROZEN and "--source" not in sys.argv:
-        try:
-            launch_local_app()
-        except (OSError, subprocess.CalledProcessError) as exc:
-            messagebox.showerror(APP_TITLE, f"Could not build or start NeverIdle.exe.\n{exc}\n\n"
-                                 "Run python rejoiner_gui.py --source to start directly.")
-            sys.exit(1)
+    if not FROZEN and "--source" not in sys.argv and launch_local_app():
         sys.exit(0)
     enable_dpi_awareness()
     # own taskbar identity, so Windows shows the app logo instead of pythonw's
