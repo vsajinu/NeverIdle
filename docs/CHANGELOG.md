@@ -8,7 +8,7 @@ No new features in this release.
 
 ### Changes
 
-No other changes in this release.
+- Auto-rejoin tries again after a minute when a build check can't finish, such as during a short network outage. It still waits for you when the builds don't match.
 
 ### Fixes
 

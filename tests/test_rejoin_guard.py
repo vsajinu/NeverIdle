@@ -97,3 +97,51 @@ class RejoinGuardTests(unittest.TestCase):
         self.assertGreater(self.st["next_try"], time.time())
         self.assertTrue(any("Cookie expired" in str(c) for c in self.ui.post.call_args_list))
         app.launch_roblox.assert_not_called()
+
+    def test_temporary_lookup_failure_is_checked_again(self):
+        self.path.write_text(self.path.read_text().replace(self.other, self.build))
+        self.settings["roblox_version"] = "newest"
+        self.enterContext(patch.object(app, "window_hung", return_value=False))
+        log = self.path.with_name("window.log")
+        log.write_text("Disconnected")
+        self.st.update(pid=6, log_path=log)
+        self.engine.launch = Mock()
+        app.live_roblox_version.return_value = None
+        with patch.object(app, "custom_player", return_value=None), \
+                patch.object(app, "log_marks", side_effect=lambda text, _: (-1, 5 if text else -1, -1, "x")):
+            self.engine.check(self.acc)
+            self.assertFalse(self.st["paused_for_update"])
+            app.kill.assert_not_called()
+            self.engine.check(self.acc)  # still waiting
+            app.live_roblox_version.assert_called_once()
+            self.st["next_try"] = 0
+            self.engine.check(self.acc)
+            alerts = [c for c in self.ui.post.call_args_list if c.args[:2] == ("alert", "failed")]
+            self.assertEqual(len(alerts), 1)  # not one a minute
+            self.st["next_try"] = 0
+            app.live_roblox_version.return_value = (self.build, "1")
+            self.engine.wait = Mock(return_value=False)
+            self.engine.check(self.acc)
+        app.kill.assert_called_once_with(6)
+        self.engine.launch.assert_called_once()
+
+    def test_window_that_recovers_by_itself_is_left_alone(self):
+        self.enterContext(patch.object(app, "window_hung", return_value=False))
+        log = self.path.with_name("window.log")
+        log.write_text("back")
+        self.st.update(pid=6, log_path=log, launched_at=time.time(), recheck="Disconnected (x)")
+        self.engine.restart = Mock()
+        with patch.object(app, "log_marks", return_value=(3, -1, -1, "")):
+            self.engine.check(self.acc)
+        self.engine.restart.assert_not_called()
+        self.assertIsNone(self.st["recheck"])
+
+    def test_which_failures_are_temporary(self):
+        with self.assertRaises(app.CheckFailed):
+            app.protect_other_games(None, self.settings, self.pids)
+        with patch.object(app, "last_userid", side_effect=PermissionError), self.assertRaises(app.CheckFailed):
+            app.protect_other_games(42, self.settings, self.pids)
+        for uid in (42, 77):  # another build, and no history: only the user can decide
+            with self.assertRaises(app.UnsafeRejoin) as caught:
+                app.protect_other_games(uid, self.settings, self.pids)
+            self.assertNotIsInstance(caught.exception, app.CheckFailed)

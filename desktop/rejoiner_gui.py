@@ -2136,6 +2136,14 @@ class UnsafeRejoin(PlayerError):
     """Pause just this account before a launch could displace other players."""
 
 
+class CheckFailed(UnsafeRejoin):
+    """The build check couldn't be done right now. Nothing was found wrong: try it again."""
+
+
+class InstallerConflict(UnsafeRejoin):
+    """Roblox's installer got in the way of a launch that already went out."""
+
+
 def last_game_build(uid):
     """Read actual game launches, not the channel requested by an update stub."""
     try:
@@ -2148,8 +2156,8 @@ def last_game_build(uid):
                 continue
             match = re.search(r"updaterFullPath: [^\r\n]*[\\/](version-[a-f0-9]{16})[\\/]", text, re.I)
             return match[1].lower() if match else None
-    except OSError:
-        pass
+    except OSError as exc:
+        raise CheckFailed("Couldn't read Roblox's logs to check this account's build.") from exc
     return None
 
 
@@ -2157,20 +2165,24 @@ def protect_other_games(uid, settings, pids, replacing=()):
     others = set(pids).difference(replacing)
     if not others:
         return
-    build = last_game_build(uid) if uid else None
+    if not uid:
+        raise CheckFailed("Couldn't look up this account on Roblox to check its build.")
+    build = last_game_build(uid)
     if not build:
         raise UnsafeRejoin("No verified game build for this account. Launch it alone first to protect open games.")
     try:
         running = {Path(psutil.Process(pid).exe()).parent.name.lower() for pid in others}
     except (psutil.Error, OSError) as exc:
-        raise UnsafeRejoin("Cannot verify the open Roblox builds. Launch paused to protect open games.") from exc
+        raise CheckFailed("Couldn't check the open Roblox builds.") from exc
     selected = custom_player(settings)
     if running != {build} or (selected and selected.parent.name.lower() != build):
         raise UnsafeRejoin("This account's last Roblox build differs from the open or selected build. "
                            "Launch paused to prevent a forced update from closing other games.")
     if settings.get("roblox_version") != "custom":
         live = live_roblox_version(max_age=30)
-        if not live or live[0] != build:
+        if not live:
+            raise CheckFailed("Couldn't check which Roblox build is current.")
+        if live[0] != build:
             raise UnsafeRejoin("Cannot confirm the open build is current. Launch paused to protect open games.")
 
 
@@ -3113,7 +3125,7 @@ class Engine(threading.Thread):
                 if redirected:
                     self.app.post("client_change", acc["name"], "Roblox redirected the launch to another player.")
             if before and not st["pid"] and st.get("update_failed") == "busy":
-                raise UnsafeRejoin("Roblox installer conflict. Rejoin paused to protect open games.")
+                raise InstallerConflict("Roblox installer conflict. Rejoin paused to protect open games.")
             if st["pid"] or self.stop_evt.is_set() or st.get("update_failed") != "busy" or attempt:
                 return player, note
             if self.app:
@@ -3460,29 +3472,36 @@ class Engine(threading.Thread):
         """One account's check. A problem with this account never stops the others: only a
         PlayerError (nothing can launch safely) ends auto-rejoin."""
         st = self.st(acc["id"])
+        waiting = time.time() < st["next_try"] and not st["force"]
         try:
             self.check_recent_launch()
             if st.get("paused_for_update") and not st["force"]:
                 return
             st["paused_for_update"] = False
             self.check_account(acc, urgent)
-            st["errored"] = False
+            if not waiting:  # it ran for real, so a new failure is worth a new alert
+                st["errored"] = False
         except PlayerError as exc:
             if not isinstance(exc, UnsafeRejoin):
                 raise
+            if isinstance(exc, CheckFailed):
+                self.check_again(acc, st, str(exc))
+                return
             st["paused_for_update"] = True
             self.status(acc["id"], "Paused - Roblox update risk")
             self.app.post("client_change", acc["name"], str(exc))
         except CookieExpired:
             self.retry_later(acc, st, "Cookie expired")
         except Exception as exc:
-            st["next_try"] = time.time() + CHECK_RETRY_SEC
-            self.status(acc["id"], f"Check failed - retrying in {CHECK_RETRY_SEC}s")
-            self.log(f"Couldn't check this account ({type(exc).__name__}: {exc}). "
-                     f"Retrying in {CHECK_RETRY_SEC}s.", acc["name"], "error")
-            if not st.get("errored"):  # one alert, not one a minute
-                st["errored"] = True
-                self.app.post("alert", "failed", acc["name"], f"Check failed ({type(exc).__name__}). Retrying.")
+            self.check_again(acc, st, f"Couldn't check this account ({type(exc).__name__}: {exc}).")
+
+    def check_again(self, acc, st, why):
+        st["next_try"] = time.time() + CHECK_RETRY_SEC
+        self.status(acc["id"], f"Check failed - retrying in {CHECK_RETRY_SEC}s")
+        self.log(f"{why} Retrying in {CHECK_RETRY_SEC}s.", acc["name"], "error")
+        if not st.get("errored"):  # one alert, not one a minute
+            st["errored"] = True
+            self.app.post("alert", "failed", acc["name"], f"{why} Retrying.")
 
     def check_account(self, acc, urgent=False):
         st = self.st(acc["id"])
@@ -3546,6 +3565,12 @@ class Engine(threading.Thread):
             self.restart(acc, st, "Never got into the game")
             return
 
+        if join > max(dc, home) or IN_GAME_RE.search(text):
+            st["recheck"] = None  # it got back in by itself
+        elif st.get("recheck"):
+            self.restart(acc, st, st["recheck"])
+            return
+
         if urgent:
             return
 
@@ -3565,6 +3590,9 @@ class Engine(threading.Thread):
         """Close this account's Roblox window and join again."""
         custom_player(self.settings())
         if is_alive(st["pid"]):
+            # The log lines behind this are already read, so if the rejoin can't go ahead yet
+            # remember it. A frozen window is seen again by itself, and may have recovered.
+            st["recheck"] = None if reason.startswith("Window frozen") else reason
             protect_other_games(self.launch_uid(acc, st), self.settings(), roblox_pids(), [st["pid"]])
             kill(st["pid"])
             if self.wait(2):
@@ -3615,7 +3643,7 @@ class Engine(threading.Thread):
                      "warning" if reason.startswith(("Sitting", "Never")) else "error")
             self.log(f"{reason}.", acc["name"], level)
             self.log("Rejoining...", acc["name"], "retry")
-        st.update(pid=None, watching=None, notified=None, log_path=None, log_pos=0, hung=0, in_game=False,
+        st.update(pid=None, watching=None, notified=None, recheck=None, log_path=None, log_pos=0, hung=0, in_game=False,
                   launched_at=time.time())
 
         if not acc.get("place_id"):
