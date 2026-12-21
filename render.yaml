@@ -16,4 +16,4 @@ services:
       - key: TRUST_TLS_PROXY
         value: "1"
       - key: PYTHON_VERSION
-        value: 3.12.8
+        value: 3.12.16
