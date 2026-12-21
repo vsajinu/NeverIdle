@@ -1058,11 +1058,11 @@ def get_user(cookie):
     return r.json()
 
 
-def get_presence(cookie, uid):
+def get_presence(session, uid):
     """Roblox presence type for this user: 0 offline, 1 online (site/app), 2 in game,
-    3 in Studio, 4 invisible. Asked with the account's own cookie so privacy
+    3 in Studio, 4 invisible. Asked with the account's own session so privacy
     settings never hide it."""
-    r = post_csrf(session_for(cookie), PRESENCE_URL, json={"userIds": [uid]})
+    r = post_csrf(session, PRESENCE_URL, json={"userIds": [uid]})
     r.raise_for_status()
     p = r.json()["userPresences"][0]
     return int(p.get("userPresenceType", 0))
@@ -3741,6 +3741,7 @@ class PresenceWatcher(threading.Thread):
         self.last_pid = {}  # account id -> window pid last posted
         self.closed = {}  # account -> (monotonic close time, pid), masks stale API responses
         self.remote = {}
+        self.sessions = {}  # cookie -> its Roblox session, reused by the network thread
         self.network_wake = threading.Event()
         self.known = None
         self.retry_log = {}
@@ -3761,6 +3762,8 @@ class PresenceWatcher(threading.Thread):
         while not self.stop_evt.is_set():
             self.network_wake.clear()
             accounts = self.app.snapshot_accounts()
+            for cookie in self.sessions.keys() - {a["cookie"] for a in accounts}:
+                self.sessions.pop(cookie).close()  # removed, or logged in again
             for acc in accounts:
                 if self.stop_evt.is_set():
                     return
@@ -3778,7 +3781,7 @@ class PresenceWatcher(threading.Thread):
                     continue
                 started = time.monotonic()
                 try:
-                    kind = get_presence(acc["cookie"], uid)
+                    kind = self.presence_of(acc["cookie"], uid)
                 except Exception:
                     continue
                 state = {1: "online", 2: "game", 3: "online"}.get(kind, "offline")
@@ -3791,6 +3794,17 @@ class PresenceWatcher(threading.Thread):
             except Exception:
                 pass
             self.network_wake.wait(PRESENCE_EVERY_SEC)
+
+    def presence_of(self, cookie, uid):
+        """Keeps the connection and CSRF token, so it's one request instead of two."""
+        session = self.sessions.get(cookie)
+        if session is None:
+            session = self.sessions[cookie] = session_for(cookie)
+        try:
+            return get_presence(session, uid)
+        except Exception:
+            self.sessions.pop(cookie).close()  # start clean next time
+            raise
 
     def uid_for(self, cookie):
         if cookie in self.uids:
