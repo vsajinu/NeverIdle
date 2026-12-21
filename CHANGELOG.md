@@ -38,8 +38,6 @@ The installer has no Authenticode signature yet. Windows SmartScreen may warn.
 
 **Windows 10 1809 or later, or Windows 11, x64** — Download `NeverIdle-Setup-1.2.8.zip`, extract it, and run `NeverIdle-Setup-1.2.8.exe`. If Windows SmartScreen warns on first run, click **More info → Run anyway** only if you trust the download.
 
-Users on v1.2.7 can update directly through NeverIdle.
-
 ## v1.2.7
 
 ### New
