@@ -30,6 +30,18 @@ if (-not $DryRun) {
     if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists - pick a higher version" }
 }
 
+# only what you've already added to git is released: a stray file must never reach the public repo
+$branch = git -C $root branch --show-current
+if ($branch -ne "main") { throw "Releases are pushed from main, but '$branch' is checked out" }
+$stray = @(git -C $root status --porcelain --untracked-files=all | Where-Object { $_.StartsWith('??') })
+if ($stray) { throw "These files aren't in git. Add, ignore or delete them first:`n$($stray -join "`n")" }
+
+Push-Location $root
+python -m unittest discover -s tests -t .
+$failed = $LASTEXITCODE
+Pop-Location
+if ($failed) { throw "Tests failed - nothing was changed" }
+
 # 1. bump the version inside the app (the build and the update check read it from here)
 $text = [IO.File]::ReadAllText($py)
 $text = [regex]::Replace($text, '(?m)^APP_VERSION = "[\d.]+"', "APP_VERSION = `"$Version`"")
@@ -47,9 +59,9 @@ $archive = (Resolve-Path "$PSScriptRoot\output\NeverIdle-Setup-$Version.zip").Pa
 
 if ($DryRun) { Write-Host "Dry run: built $archive - nothing pushed."; exit 0 }
 
-# 3. commit + push everything (config.json and build output are git-ignored), tagged
-git -C $root add -A
-git -C $root commit -m $Message -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+# 3. commit + push the changes to files already in git, tagged
+git -C $root add -u
+git -C $root commit -m $Message -m "Co-Authored-By: Claude Code <noreply@anthropic.com>"
 if ($LASTEXITCODE) { throw "git commit failed" }
 git -C $root tag $tag
 git -C $root push origin main

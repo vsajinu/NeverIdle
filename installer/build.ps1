@@ -38,7 +38,7 @@ VSVersionInfo(
     VarFileInfo([VarStruct('Translation', [1033, 1200])])])
 "@ | Set-Content -Encoding utf8 "$build\version_info.txt"
 
-& $PythonExe -m pip install --quiet --disable-pip-version-check -r "$src\requirements.txt" pyinstaller
+& $PythonExe -m pip install --quiet --disable-pip-version-check -r "$src\requirements.txt" pyinstaller==6.22.3
 if ($LASTEXITCODE) { throw "pip failed" }
 
 # one folder (not one file): starts faster and antivirus flags it far less often

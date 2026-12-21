@@ -18,11 +18,12 @@ After changing the app, open PowerShell in the repo and run:
 powershell -ExecutionPolicy Bypass -File installer\release.ps1 -Version 1.0.1 -Message "what changed"
 ```
 
-It does everything, in order:
+It has to run on `main`, and it stops before changing anything if a test fails or if the repo has
+files that aren't in git yet: `git add` the ones you want released first. Then it does everything, in order:
 
 1. Sets `APP_VERSION` in `desktop/rejoiner_gui.py` to the new version (and the README's top preview heading).
 2. Builds `NeverIdle.exe` and the installer, zipped as `installer\output\NeverIdle-Setup-1.0.1.zip`.
-3. Commits all changes with your message, tags it `v1.0.1` and pushes to `vsajinu/NeverIdle`.
+3. Commits all changes to files already in git with your message, tags it `v1.0.1` and pushes to `vsajinu/NeverIdle`.
 4. Publishes release `v1.0.1` with a single installer ZIP for downloads and in-app updates.
 
 Everyone running NeverIdle sees an **Update to v1.0.1** button the next time they open it.
