@@ -88,3 +88,12 @@ class RejoinGuardTests(unittest.TestCase):
             self.engine.dispatch_game(self.acc, self.st, self.settings)
         app.launch_roblox.assert_called_once()
         app.kill.assert_not_called()
+
+    def test_expired_cookie_is_not_reported_as_an_update_risk(self):
+        self.st.update(uid=None, force=True)
+        app.get_user.side_effect = app.CookieExpired("expired")
+        self.engine.check(self.acc)
+        self.assertFalse(self.st["paused_for_update"])
+        self.assertGreater(self.st["next_try"], time.time())
+        self.assertTrue(any("Cookie expired" in str(c) for c in self.ui.post.call_args_list))
+        app.launch_roblox.assert_not_called()

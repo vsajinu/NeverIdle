@@ -1059,10 +1059,14 @@ def post_csrf(s, url, **kw):
     return r
 
 
+class CookieExpired(RuntimeError):
+    """Roblox refused the login. Trying again won't help until the user signs in again."""
+
+
 def get_user(cookie):
     r = session_for(cookie).get(USER_URL, timeout=15)
     if r.status_code == 401:
-        raise RuntimeError("Cookie is invalid or expired.")
+        raise CookieExpired("Cookie is invalid or expired.")
     r.raise_for_status()
     return r.json()
 
@@ -2997,9 +3001,18 @@ class Engine(threading.Thread):
         if not st["uid"]:
             try:
                 st["uid"] = int(get_user(acc["cookie"])["id"])
-            except Exception:
+                st["expired"] = False
+            except Exception as exc:
+                st["expired"] = isinstance(exc, CookieExpired)
                 return None
         return st["uid"]
+
+    def launch_uid(self, acc, st):
+        """account_uid for a launch: a refused login is its own problem, not a build risk."""
+        uid = self.account_uid(acc, st)
+        if not uid and st.get("expired"):
+            raise CookieExpired("Cookie is invalid or expired.")
+        return uid
 
     def close_duplicates(self, acc, st):
         """Close every other Roblox window logged into this account. Two windows on one
@@ -3460,6 +3473,8 @@ class Engine(threading.Thread):
             st["paused_for_update"] = True
             self.status(acc["id"], "Paused - Roblox update risk")
             self.app.post("client_change", acc["name"], str(exc))
+        except CookieExpired:
+            self.retry_later(acc, st, "Cookie expired")
         except Exception as exc:
             st["next_try"] = time.time() + CHECK_RETRY_SEC
             self.status(acc["id"], f"Check failed - retrying in {CHECK_RETRY_SEC}s")
@@ -3550,7 +3565,7 @@ class Engine(threading.Thread):
         """Close this account's Roblox window and join again."""
         custom_player(self.settings())
         if is_alive(st["pid"]):
-            protect_other_games(self.account_uid(acc, st), self.settings(), roblox_pids(), [st["pid"]])
+            protect_other_games(self.launch_uid(acc, st), self.settings(), roblox_pids(), [st["pid"]])
             kill(st["pid"])
             if self.wait(2):
                 return
@@ -3622,7 +3637,7 @@ class Engine(threading.Thread):
         self.status(acc["id"], "Launching...", pid=None)
         self.log("Launching...", acc["name"], "info")
         started = time.time()
-        protect_other_games(self.account_uid(acc, st), s, roblox_pids())
+        protect_other_games(self.launch_uid(acc, st), s, roblox_pids())
         self.close_duplicates(acc, st)
         try:
             player, _ = self.dispatch_game(acc, st, s)
