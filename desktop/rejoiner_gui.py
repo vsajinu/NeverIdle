@@ -4810,98 +4810,115 @@ class App(tk.Tk):
         self.events.put(event)
 
     def drain(self):
+        """Handle everything the background threads posted. One bad event must never stop
+        the loop: statuses, Remote commands and alerts all arrive through it."""
         try:
             while True:
-                ev = self.events.get_nowait()
-                if ev[0] == "status":
-                    _, acc_id, text, pid = ev
-                    if not self.engine:
-                        continue  # auto-rejoin is off: statuses stay Idle
-                    self.status_text[acc_id] = text
-                    if pid != "keep":
-                        self.pids[acc_id] = pid
-                    self.update_row(acc_id)
-                elif ev[0] == "log":
-                    self.write_log(ev[1], ev[2], ev[3] if len(ev) > 3 else None)
-                elif ev[0] == "roblox_version":
-                    self.roblox_version_seen(*ev[1:])
-                elif ev[0] == "game_name":
-                    _, place, name = ev
-                    with self.lock:
-                        self.cfg["game_names"][place] = name
-                    self.persist()  # saved, and the list redraws with the name
-                elif ev[0] == "rename":
-                    _, acc_id, name = ev
-                    with self.lock:
-                        a = self.find(acc_id)
-                        old = a and a["name"]
-                        if a:
-                            a["name"] = name
-                    if old and old != name:
-                        self.persist()
-                elif ev[0] == "browser_login":
-                    _, acc_id, got = ev
-                    # opens a dialog: run it outside this loop so events keep flowing
-                    self.after(0, lambda a=acc_id, g=got: self.finish_browser_login(a, g))
-                elif ev[0] == "stat":
-                    _, kind, acc_id, pid = ev
-                    if kind == "down":
-                        self.stat_store.disconnect(acc_id)
-                        self.down_since.setdefault(acc_id, (time.time(), pid))
-                        self.in_game_since.pop(acc_id, None)  # that stretch is over
-                    elif kind == "fail":
-                        self.stat_store.failed(acc_id)
-                elif ev[0] == "update":
-                    self.show_update(ev[1], ev[2])
-                elif ev[0] == "update_progress":
-                    self.update_progress.configure(value=ev[1])
-                    self.update_status.configure(text=f"{ev[1]}%" if ev[1] < 100 else "Verifying…")
-                elif ev[0] == "update_ready":
-                    self.quit_app()
-                elif ev[0] == "update_failed":
-                    self.update_win.destroy()
-                    messagebox.showerror("NeverIdle update", ev[1], parent=self)
-                elif ev[0] == "player_error":
-                    if getattr(self, "_player_error", None) != ev[1]:
-                        self._player_error = ev[1]
-                        messagebox.showerror("Roblox Version", ev[1], parent=self)
-                elif ev[0] == "web_cmd":
-                    self.web_command(*ev[1:])
-                elif ev[0] == "players_closed":
-                    self.players_closed(ev[1], ev[2])
-                elif ev[0] == "alert":
-                    self.discord_alert(*ev[1:])
-                elif ev[0] == "client_change":
-                    self.client_change(*ev[1:])
-                elif ev[0] == "discord_sent":
-                    self.discord_sent(*ev[1:])
-                elif ev[0] == "remote_pair":
-                    self.on_remote_pair(*ev[1:])
-                elif ev[0] == "window":
-                    _, acc_id, pid = ev
-                    if self.pids.get(acc_id) == self.win_pid.get(acc_id):
-                        self.pids.pop(acc_id, None)
-                    self.win_pid[acc_id] = pid
-                    self.update_runtime(acc_id)
-                    if self.tree.exists(acc_id):
-                        self.tree.set(acc_id, "pid", self.display_pid(self.shown_pid(acc_id)))
-                elif ev[0] == "tray":
-                    if ev[1] == "show":
-                        self.show_from_tray()
-                    else:  # Quit from the tray menu: asked for outright, so no "are you sure"
-                        self.after(0, self.quit_app)
-                elif ev[0] == "presence":
-                    _, acc_id, state = ev
-                    self.presence[acc_id] = state
-                    if self.dot_tree.exists(acc_id):
-                        self.dot_tree.item(acc_id, image=self.dots[state])
-        except queue.Empty:
+                try:
+                    ev = self.events.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self.handle_event(ev)
+                except Exception as exc:
+                    self.event_failed(ev, exc)
+            if self.engine and not self.engine.is_alive():
+                self.engine = None
+                self.set_running(False)
+                self.reset_statuses()
+        finally:
+            self.after(50, self.drain)
+
+    def event_failed(self, ev, exc):
+        try:
+            self.write_log(f"Something went wrong while handling {ev[0]} ({type(exc).__name__}: {exc}).",
+                           level="error")
+        except Exception:
             pass
-        if self.engine and not self.engine.is_alive():
-            self.engine = None
-            self.set_running(False)
-            self.reset_statuses()
-        self.after(50, self.drain)
+
+    def handle_event(self, ev):
+        if ev[0] == "status":
+            _, acc_id, text, pid = ev
+            if not self.engine:
+                return  # auto-rejoin is off: statuses stay Idle
+            self.status_text[acc_id] = text
+            if pid != "keep":
+                self.pids[acc_id] = pid
+            self.update_row(acc_id)
+        elif ev[0] == "log":
+            self.write_log(ev[1], ev[2], ev[3] if len(ev) > 3 else None)
+        elif ev[0] == "roblox_version":
+            self.roblox_version_seen(*ev[1:])
+        elif ev[0] == "game_name":
+            _, place, name = ev
+            with self.lock:
+                self.cfg["game_names"][place] = name
+            self.persist()  # saved, and the list redraws with the name
+        elif ev[0] == "rename":
+            _, acc_id, name = ev
+            with self.lock:
+                a = self.find(acc_id)
+                old = a and a["name"]
+                if a:
+                    a["name"] = name
+            if old and old != name:
+                self.persist()
+        elif ev[0] == "browser_login":
+            _, acc_id, got = ev
+            # opens a dialog: run it outside this loop so events keep flowing
+            self.after(0, lambda a=acc_id, g=got: self.finish_browser_login(a, g))
+        elif ev[0] == "stat":
+            _, kind, acc_id, pid = ev
+            if kind == "down":
+                self.stat_store.disconnect(acc_id)
+                self.down_since.setdefault(acc_id, (time.time(), pid))
+                self.in_game_since.pop(acc_id, None)  # that stretch is over
+            elif kind == "fail":
+                self.stat_store.failed(acc_id)
+        elif ev[0] == "update":
+            self.show_update(ev[1], ev[2])
+        elif ev[0] == "update_progress":
+            self.update_progress.configure(value=ev[1])
+            self.update_status.configure(text=f"{ev[1]}%" if ev[1] < 100 else "Verifying…")
+        elif ev[0] == "update_ready":
+            self.quit_app()
+        elif ev[0] == "update_failed":
+            self.update_win.destroy()
+            messagebox.showerror("NeverIdle update", ev[1], parent=self)
+        elif ev[0] == "player_error":
+            if getattr(self, "_player_error", None) != ev[1]:
+                self._player_error = ev[1]
+                messagebox.showerror("Roblox Version", ev[1], parent=self)
+        elif ev[0] == "web_cmd":
+            self.web_command(*ev[1:])
+        elif ev[0] == "players_closed":
+            self.players_closed(ev[1], ev[2])
+        elif ev[0] == "alert":
+            self.discord_alert(*ev[1:])
+        elif ev[0] == "client_change":
+            self.client_change(*ev[1:])
+        elif ev[0] == "discord_sent":
+            self.discord_sent(*ev[1:])
+        elif ev[0] == "remote_pair":
+            self.on_remote_pair(*ev[1:])
+        elif ev[0] == "window":
+            _, acc_id, pid = ev
+            if self.pids.get(acc_id) == self.win_pid.get(acc_id):
+                self.pids.pop(acc_id, None)
+            self.win_pid[acc_id] = pid
+            self.update_runtime(acc_id)
+            if self.tree.exists(acc_id):
+                self.tree.set(acc_id, "pid", self.display_pid(self.shown_pid(acc_id)))
+        elif ev[0] == "tray":
+            if ev[1] == "show":
+                self.show_from_tray()
+            else:  # Quit from the tray menu: asked for outright, so no "are you sure"
+                self.after(0, self.quit_app)
+        elif ev[0] == "presence":
+            _, acc_id, state = ev
+            self.presence[acc_id] = state
+            if self.dot_tree.exists(acc_id):
+                self.dot_tree.item(acc_id, image=self.dots[state])
 
     # ------------------------------------------------------------------- view
     def shown_name(self, name):
