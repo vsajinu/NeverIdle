@@ -50,6 +50,25 @@ class RemoteControlTests(unittest.TestCase):
         app.App.web_command(self.pc, *args)
         self.pc.rejoin_ids.assert_called_once()
 
+    def test_current_requires_local_pin(self):
+        options = dict(interval=30, gap=10, version="current", auto=False, tray=True)
+        req = dict(op="cmd", id="pin", ts=time.time(), cmd="preferences", options=options)
+        self.assertEqual(self.web.handle(req, self.dev)[0], 400)
+        self.pc.get_settings.return_value = dict(app.DEFAULT_SETTINGS, roblox_current_build="version-0123456789abcdef")
+        _, state = self.web.handle({"op": "state"}, self.dev)
+        self.assertTrue(state["preferences"]["currentAvailable"])
+        self.assertEqual(self.web.handle(dict(req, id="pinned"), self.dev)[0], 200)
+
+    def test_custom_player_is_selected_locally(self):
+        options = dict(interval=30, gap=10, version="custom", auto=False, tray=True)
+        req = dict(op="cmd", id="choose", ts=time.time(), cmd="preferences", options=options)
+        self.assertEqual(self.web.handle(req, self.dev)[0], 400)
+        self.pc.get_settings.return_value = dict(app.DEFAULT_SETTINGS, roblox_player_path="private-path")
+        _, state = self.web.handle({"op": "state"}, self.dev)
+        self.assertTrue(state["preferences"]["customAvailable"])
+        self.assertNotIn("private-path", json.dumps(state))
+        self.assertEqual(self.web.handle(dict(req, id="configured"), self.dev)[0], 200)
+
     def test_restricted_device_and_invalid_selection(self):
         req = dict(op="cmd", id="kill", ts=time.time(), cmd="kill_selected", ids=["a"])
         self.assertEqual(self.web.handle(req, dict(self.dev, role="view"))[0], 403)

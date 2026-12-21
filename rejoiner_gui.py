@@ -141,7 +141,7 @@ import zipfile
 from urllib.parse import parse_qs, quote, urlparse
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 try:
     import psutil
@@ -153,13 +153,14 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.2.7"
+APP_VERSION = "1.2.8"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
 RES = Path(getattr(sys, "_MEIPASS", HERE))  # bundled files (logo) inside the exe build
 OLD_DATA_DIR = _LOCAL / "RobloxAutoRejoiner"  # where versions before 1.0 kept them
 CONFIG_PATH = DATA_DIR / "config.json"
 LOG_DIR = Path(os.environ.get("LOCALAPPDATA", "")) / "Roblox" / "logs"
 PROC_NAME = "robloxplayerbeta.exe"
+_player_names = set()
 HEARTBEAT_SEC = 10 * 60  # how often the log says "all good"
 AUTH_URL = "https://auth.roblox.com/v1/authentication-ticket"
 USER_URL = "https://users.roblox.com/v1/users/authenticated"
@@ -167,7 +168,7 @@ SHARE_URL = "https://apis.roblox.com/sharelinks/v1/resolve-link"
 PLACE_LAUNCHER = "https://assetgame.roblox.com/game/PlaceLauncher.ashx"
 PRESENCE_URL = "https://presence.roblox.com/v1/presence/users"
 PRESENCE_EVERY_SEC = 20  # network checks only
-LOCAL_SCAN_SEC = 0.25
+LOCAL_SCAN_SEC = 0.15
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 
 DEFAULT_SETTINGS = {
@@ -177,7 +178,9 @@ DEFAULT_SETTINGS = {
     "min_seconds_between_rejoins": 20,
     "join_timeout_sec": 150,  # launched but never got into a game -> rejoin
     "auto_start": False,      # press Start by itself when the app opens
-    "roblox_version": "newest",  # or "previous": the version before the newest
+    "roblox_version": "newest",
+    "roblox_current_build": "",
+    "roblox_player_path": "",
     "close_to_tray": False,   # the X button hides the window in the tray instead of quitting
 }
 # The client logs "setStage: (stage:X)". UGCGame = in a game; LuaApp = sitting in the
@@ -897,6 +900,13 @@ MIN_LAUNCH_GAP = 3
 
 
 def fix_settings(settings):
+    # Previous used automatic backups. Never silently pick a custom EXE for the user.
+    if settings.get("roblox_version") not in ("current", "custom"):
+        settings["roblox_version"] = "newest"
+    if not isinstance(settings.get("roblox_current_build"), str):
+        settings["roblox_current_build"] = ""
+    if not isinstance(settings.get("roblox_player_path"), str):
+        settings["roblox_player_path"] = ""
     try:
         gap = int(settings.get("seconds_between_launches", MIN_LAUNCH_GAP))
     except (TypeError, ValueError):
@@ -1110,22 +1120,27 @@ def parse_private(text):
 
 # ============================================================ windows / process
 _mutex_handle = None
+_mutex_owned = False
 
 
 def grab_singleton_mutex():
     """Hold Roblox's single-instance mutex so every client thinks it's the only one."""
-    global _mutex_handle
-    if os.name != "nt":
+    global _mutex_handle, _mutex_owned
+    if os.name != "nt" or _mutex_owned:
         return True
-    kernel32 = ctypes.windll.kernel32
-    kernel32.CreateMutexW.restype = ctypes.c_void_p
+    # Always acquire on the Tk thread. Reuse the handle if Roblox owned it at startup.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not _mutex_handle:
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        _mutex_handle = kernel32.CreateMutexW(None, True, "ROBLOX_singletonMutex")
+        if not _mutex_handle:
+            return False
+        if ctypes.get_last_error() != 183:  # newly created with initial ownership
+            _mutex_owned = True
+            return True
     kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-    _mutex_handle = kernel32.CreateMutexW(None, True, "ROBLOX_singletonMutex")
-    if kernel32.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
-        return True
-    # Already exists (e.g. this app was restarted with Roblox still open): take it over.
-    # 0 = WAIT_OBJECT_0, 0x80 = WAIT_ABANDONED (the previous run of this app closed).
-    return kernel32.WaitForSingleObject(_mutex_handle, 0) in (0, 0x80)
+    _mutex_owned = kernel32.WaitForSingleObject(_mutex_handle, 0) in (0, 0x80)
+    return _mutex_owned
 
 
 TRAY_FLAG = "--launch-to-tray"  # how Roblox starts its background tray process
@@ -1152,6 +1167,11 @@ def _window_classes_by_pid():
     return out
 
 
+def is_player_process(process, name):
+    name = (name or "").lower()
+    return name == PROC_NAME or (name in _player_names and Path(process.exe()) in _verified_players)
+
+
 def _roblox_procs():
     """Every RobloxPlayerBeta.exe as a dict:
     pid, tray (started as Roblox's tray process), game (has a game window),
@@ -1160,7 +1180,7 @@ def _roblox_procs():
     out = []
     for p in psutil.process_iter(["name"]):
         try:
-            if (p.info["name"] or "").lower() != PROC_NAME:
+            if not is_player_process(p, p.info["name"]):
                 continue
             out.append({"pid": p.pid, "tray": TRAY_FLAG in " ".join(p.cmdline()),
                         "game": GAME_WINDOW_CLASS in classes.get(p.pid, ()),
@@ -1590,22 +1610,31 @@ def stale_tray_record():
     return False
 
 
-def roblox_update_failed(since):
-    """True if a Roblox installer run that started after `since` (a time.time()) has
-    failed. Roblox updates or repairs its install during a launch, and that fails when
-    open Roblox windows hold the files it must replace; the game then never opens."""
+def installer_running():
+    return any((p.info["name"] or "").lower() == "robloxplayerinstaller.exe"
+               for p in psutil.process_iter(["name"]))
+
+
+def installer_failure(since):
+    """Ignore older installer runs, even if their dialogs closed during this launch."""
+    failure = None
     try:
-        logs = [f for f in LOG_DIR.glob("RobloxPlayerInstaller_*.log")
-                if f.stat().st_mtime >= since - 2]
+        logs = list(LOG_DIR.glob("RobloxPlayerInstaller_*.log"))
     except OSError:
-        return False
+        return None
     for f in logs:
         try:
-            if "Reporting Installer Failure" in f.read_text(encoding="utf-8", errors="replace"):
-                return True
+            stat = f.stat()
+            if getattr(stat, "st_birthtime", stat.st_ctime) < since:
+                continue
+            text = f.read_text(encoding="utf-8", errors="replace")
+            if "another robloxplayerinstaller is running" in text.lower():
+                return "busy"
+            if "Reporting Installer Failure" in text:
+                failure = "failed"
         except OSError:
             pass
-    return False
+    return failure
 
 
 if os.name == "nt":
@@ -1864,7 +1893,7 @@ def is_alive(pid):
         return False
     try:
         p = psutil.Process(pid)
-        return p.is_running() and p.name().lower() == PROC_NAME
+        return p.is_running() and is_player_process(p, p.name())
     except psutil.Error:
         return False
 
@@ -1880,10 +1909,50 @@ def kill(pid):
     try:
         psutil.Process(pid).kill()
     except psutil.Error:
-        pass
+        return
+    mark_killed(pid)
+
+
+def mark_killed(pid):
     KILLED_PIDS[pid] = time.time()
     for ev in KILL_WAKE:
         ev.set()
+
+
+def all_players():
+    """Kill All must also see players with unreadable command lines or missing account IDs."""
+    for process in psutil.process_iter(["name"]):
+        try:
+            if is_player_process(process, process.info["name"]):
+                yield process
+        except psutil.Error:
+            continue
+
+
+def close_players():
+    """Allow a short, bounded interval for an already-dispatched launch or tray handoff."""
+    closed = set()
+    deadline = time.monotonic() + 6
+    quiet_until = min(deadline, max(time.monotonic() + 0.6, _last_dispatch + 6))
+    while True:
+        players = list(all_players())
+        now = time.monotonic()
+        if now >= deadline or (not players and now >= quiet_until):
+            return len(closed), len(players)
+        for process in players:
+            try:
+                _remove_tray_icons(process.pid)
+            except Exception:
+                pass
+            try:
+                # Keep the original Process object so psutil checks for PID reuse.
+                process.kill()
+            except psutil.Error:
+                continue  # retry and report any survivors
+            closed.add(process.pid)
+            mark_killed(process.pid)
+            quiet_until = max(quiet_until, now + 0.6)
+        time.sleep(0.2)
 
 
 # ------------------------------------------------------------------ FPS cap
@@ -1985,31 +2054,18 @@ def internet_ok():
 
 
 # -------------------------------------------------------------- Roblox version
-# Settings -> Roblox Version. Newest launches through Roblox's own launcher, which updates
-# first. Previous runs the version before the newest, straight from a saved copy.
-# Roblox deletes the old version when it updates and no longer publishes old version ids
-# (its deploy history says "version-hidden"), so NeverIdle keeps its own copy of each
-# version it finds installed, the newest two.
 ROBLOX_VERSIONS_DIR = _LOCAL / "Roblox" / "Versions"
-SAVED_VERSIONS_DIR = DATA_DIR / "RobloxVersions"
-SAVED_VERSIONS_FILE = SAVED_VERSIONS_DIR / "versions.json"  # [{"hash", "version"}], oldest first
 CLIENT_VERSION_URL = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsPlayer"
-KEEP_VERSIONS = 2
-ROBLOX_INSTALLERS = {"robloxplayerlauncher.exe", "robloxplayerinstaller.exe"}
-_versions_lock = threading.Lock()
 _live_version = {"at": float("-inf"), "val": None, "retry": 0}
 _live_lock = threading.Lock()
 VERSION_POLL_SECONDS = 5
 
 
-def saved_versions():
-    """Saved copies that are complete, oldest first."""
-    try:
-        data = json.loads(SAVED_VERSIONS_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    return [v for v in data if isinstance(v, dict) and v.get("hash")
-            and (SAVED_VERSIONS_DIR / v["hash"] / "RobloxPlayerBeta.exe").exists()]
+def fetch_production_version():
+    response = requests.get(CLIENT_VERSION_URL, timeout=8)
+    response.raise_for_status()
+    d = response.json()
+    return d["clientVersionUpload"], d.get("version", "")
 
 
 def live_roblox_version(max_age=600):
@@ -2022,10 +2078,7 @@ def live_roblox_version(max_age=600):
             return _live_version["val"]
         _live_version["at"] = now
         try:
-            response = requests.get(CLIENT_VERSION_URL, timeout=8)
-            response.raise_for_status()
-            d = response.json()
-            _live_version["val"] = (d["clientVersionUpload"], d.get("version", ""))
+            _live_version["val"] = fetch_production_version()
             _live_version["retry"] = 0
         except Exception:
             _live_version["retry"] = min(300, max(10, 2 * _live_version["retry"]))
@@ -2034,91 +2087,119 @@ def live_roblox_version(max_age=600):
     return _live_version["val"]
 
 
-def previous_version():
-    """The saved version just before the newest one, or None if there isn't one yet."""
-    saved = saved_versions()
-    live = live_roblox_version()
-    newest = live[0] if live else (saved[-1]["hash"] if saved else None)
-    older = [v for v in saved if v["hash"] != newest]
-    return older[-1] if older else None
+class PlayerError(RuntimeError):
+    """Safe to display: never include a launch URI or account ticket."""
 
 
-def version_label(v):
-    return v.get("version") or v["hash"]
+_verified_players = {}
+_player_lock = threading.Lock()
 
 
-def _in_use(folder):
-    for p in psutil.process_iter(["exe"]):
-        try:
-            if p.info["exe"] and Path(p.info["exe"]).is_relative_to(folder):
-                return True
-        except (ValueError, OSError):
-            pass
-    return False
-
-
-def save_installed_versions():
-    """Copy any installed Roblox version not saved yet; keep the newest KEEP_VERSIONS.
-    Returns the labels of the versions just saved."""
-    import shutil
-    with _versions_lock:
-        if any((p.info["name"] or "").lower() in ROBLOX_INSTALLERS
-               for p in psutil.process_iter(["name"])):
-            return []  # mid-update: the new folder may be half written
-        saved = saved_versions()
-        known = {v["hash"] for v in saved}
-        try:
-            found = [d for d in ROBLOX_VERSIONS_DIR.iterdir()
-                     if d.name.startswith("version-") and d.name not in known
-                     and (d / "RobloxPlayerBeta.exe").exists()]
-        except OSError:
-            found = []
-        found.sort(key=lambda d: (d / "RobloxPlayerBeta.exe").stat().st_mtime)
-        live = live_roblox_version()
-        added = []
-        for d in found:
-            tmp = SAVED_VERSIONS_DIR / (d.name + ".partial")
-            try:
-                shutil.rmtree(tmp, ignore_errors=True)
-                shutil.copytree(d, tmp)
-                tmp.rename(SAVED_VERSIONS_DIR / d.name)
-            except OSError:
-                shutil.rmtree(tmp, ignore_errors=True)
-                continue
-            v = {"hash": d.name, "version": live[1] if live and live[0] == d.name else ""}
-            saved.append(v)
-            added.append(version_label(v))
-        while len(saved) > KEEP_VERSIONS:  # drop the oldest, unless a window still runs it
-            folder = SAVED_VERSIONS_DIR / saved[0]["hash"]
-            if _in_use(folder):
-                break
-            shutil.rmtree(folder, ignore_errors=True)
-            saved.pop(0)
-        if added or len(saved) != len(known):
-            SAVED_VERSIONS_DIR.mkdir(parents=True, exist_ok=True)
-            SAVED_VERSIONS_FILE.write_text(json.dumps(saved, indent=2), encoding="utf-8")
-        return added
-
-
-def launch_roblox(uri, settings):
-    """Open a roblox-player: launch link on the version picked in Settings. Returns
-    (the folder of the version it runs, or None for Roblox's own launcher, a note for the log)."""
-    if settings.get("roblox_version") == "previous":
-        prev = previous_version()
-        if prev:
-            folder = SAVED_VERSIONS_DIR / prev["hash"]
-            subprocess.Popen([str(folder / "RobloxPlayerBeta.exe"), uri], cwd=str(folder),
-                             creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
-            return folder, f"on the previous Roblox version ({version_label(prev)})"
-        os.startfile(uri)
-        return None, ("on the newest Roblox version: no previous version is saved yet "
-                      "(NeverIdle saves one when Roblox updates)")
+def verify_player_signature(player):
+    """Check the publisher and client type before handing over any login ticket."""
+    script = r"""
+    $ErrorActionPreference = 'Stop'
+    $exe = $env:NEVERIDLE_PLAYER
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+    if ($info.FileDescription -ne 'Roblox Game Client' -or $info.ProductName -ne 'Roblox') { exit 2 }
+    foreach ($file in @($exe, [IO.Path]::Combine([IO.Path]::GetDirectoryName($exe), 'RobloxPlayerBeta.dll'))) {
+        $sig = Get-AuthenticodeSignature -LiteralPath $file
+        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Roblox Corporation') { exit 3 }
+    }
+    """
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     try:
-        save_installed_versions()  # the launcher may update now and delete this version
-    except Exception:
-        pass
-    os.startfile(uri)
-    return None, ""
+        result = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command", script],
+                                env=dict(os.environ, NEVERIDLE_PLAYER=str(player)), timeout=20,
+                                creationflags=subprocess.CREATE_NO_WINDOW,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise PlayerError("Windows could not verify the Roblox player. Please try again.") from exc
+    if result.returncode == 2:
+        raise PlayerError("Choose the Roblox game client, not its setup or launcher.")
+    if result.returncode:
+        raise PlayerError("Choose an unmodified player and DLL signed by Roblox Corporation.")
+
+
+def current_player(build):
+    if not isinstance(build, str) or not re.fullmatch(r"version-[0-9a-fA-F]{16}", build):
+        raise PlayerError("Select Current again to identify the production build.")
+    path = ROBLOX_VERSIONS_DIR / build / "RobloxPlayerBeta.exe"
+    if not path.is_file():
+        raise PlayerError("This production build isn't installed. Update Roblox using Latest, then select Current again.")
+    return verified_player(path)
+
+
+def pin_current_player():
+    try:
+        build, _ = fetch_production_version()
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        raise PlayerError("Could not check the production version. Try Current again when online.") from exc
+    current_player(build)
+    return build
+
+
+def custom_player(settings):
+    if settings.get("roblox_version") == "current":
+        return current_player(settings.get("roblox_current_build"))
+    if settings.get("roblox_version") != "custom":
+        return None
+    raw = settings.get("roblox_player_path")
+    if not raw or not isinstance(raw, str):
+        raise PlayerError("Choose a Roblox player in Settings first.")
+    return verified_player(Path(raw))
+
+
+def verified_player(player):
+    if not player.is_absolute() or player.drive.startswith("\\\\") or player.suffix.lower() != ".exe":
+        raise PlayerError("Choose a local Roblox player EXE.")
+    try:
+        player = player.resolve(strict=True)
+        if player.drive.startswith("\\\\") or not player.is_file():
+            raise PlayerError("Choose a local Roblox player EXE.")
+        dll = player.with_name("RobloxPlayerBeta.dll")
+        if not dll.is_file() or not (player.parent / "content").is_dir():
+            raise PlayerError("Choose the player inside a complete Roblox version folder with RobloxPlayerBeta.dll and content.")
+
+        def identity():
+            return tuple((st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                         for st in (player.stat(), dll.stat()))
+
+        with _player_lock:
+            stamp = identity()
+            if _verified_players.get(player) != stamp:
+                verify_player_signature(player)
+                if identity() != stamp:
+                    raise PlayerError("The selected Roblox player changed during verification. Try again.")
+                _verified_players[player] = stamp
+                _player_names.add(player.name.lower())
+        return player
+    except PlayerError:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise PlayerError("The selected player is missing or inaccessible. Select it again or choose Latest.") from exc
+
+
+_last_dispatch = 0.0
+
+
+def launch_roblox(uri, settings, stop=None):
+    global _last_dispatch
+    player = custom_player(settings)
+    if stop is not None and stop.is_set():
+        return None, ""
+    _last_dispatch = time.monotonic()
+    if player is None:
+        os.startfile(uri)
+        return None, ""
+    try:
+        subprocess.Popen([str(player), uri], cwd=str(player.parent),
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+    except OSError as exc:
+        raise PlayerError("Windows could not start the selected Roblox player. Check the file in Settings.") from exc
+    if settings.get("roblox_version") == "current":
+        return player, f"with Current ({player.parent.name})"
+    return player, "with the custom Roblox player"
 
 
 if os.name == "nt":
@@ -2418,6 +2499,8 @@ class WebView:
                                 "auto": bool(settings.get("auto_start")),
                                 "tray": bool(settings.get("close_to_tray")),
                                 "version": settings.get("roblox_version", "newest"),
+                                "customAvailable": bool(settings.get("roblox_player_path")),
+                                "currentAvailable": bool(settings.get("roblox_current_build")),
                                 "caps": FPS_CAPS,
                                 "alerts": {key: [spec[0], app.cfg["discord"]["events"][key]]
                                            for key, spec in ALERT_KINDS.items()}} if control else {},
@@ -2481,6 +2564,10 @@ class WebView:
         options = req.get("options", {})
         if not isinstance(options, dict) or not self.valid_options(cmd, options):
             return 400, {"error": "Invalid settings."}
+        if cmd == "preferences" and options["version"] == "current" and not self.app.get_settings().get("roblox_current_build"):
+            return 400, {"error": "Select Current on the PC first."}
+        if cmd == "preferences" and options["version"] == "custom" and not self.app.get_settings().get("roblox_player_path"):
+            return 400, {"error": "Select the Custom player on the PC first."}
         self.app.post("web_cmd", cmd, acc_id, dev.get("name", "Remote"), options, dev["id"])
         return 200, {"ok": True}
 
@@ -2492,7 +2579,7 @@ class WebView:
         if cmd == "preferences":
             return (type(opts.get("interval")) is int and 5 <= opts["interval"] <= 300
                     and type(opts.get("gap")) is int and MIN_LAUNCH_GAP <= opts["gap"] <= 120
-                    and opts.get("version") in ("newest", "previous")
+                    and opts.get("version") in ("current", "newest", "custom")
                     and type(opts.get("auto")) is bool and type(opts.get("tray")) is bool)
         if cmd == "alerts":
             return opts.keys() == ALERT_KINDS.keys() and all(type(v) is bool for v in opts.values())
@@ -2850,6 +2937,64 @@ class Engine(threading.Thread):
 
     STUB_GRACE_SEC = 20  # a new process with no game window this long is taken as the game
 
+    def wait_for_installer(self, acc, settings, retry=False):
+        """Allow delayed background updates and installer process handoffs to settle."""
+        now = time.monotonic()
+        deadline = now + settings["launch_timeout_sec"]
+        quiet_until = now + 2 if retry else now
+        # Background updates have started six seconds after a pinned launch.
+        if settings.get("roblox_version") == "current" and _last_dispatch:
+            quiet_until = max(quiet_until, _last_dispatch + 8)
+        announced = False
+        was_busy = False
+        while not self.stop_evt.is_set():
+            now = time.monotonic()
+            busy = installer_running()
+            if busy or was_busy:
+                quiet_until = max(quiet_until, now + 2)
+            was_busy = busy
+            if busy:
+                if not announced and self.app:
+                    self.log("Waiting for the Roblox installer to finish.", acc["name"], "info")
+                    announced = True
+            if now >= quiet_until:
+                return True
+            if now >= deadline:
+                raise TimeoutError("Roblox installer is still busy")
+            self.wait(min(0.5, quiet_until - now))
+        return False
+
+    def dispatch_game(self, acc, st, settings):
+        """Shared by Launch Selected and auto-rejoin. Never close windows on a retry."""
+        for attempt in range(2):
+            for refresh in range(2):
+                if not self.wait_for_installer(acc, settings, retry=bool(attempt or refresh)):
+                    return None, ""
+                if attempt and st.get("uid"):
+                    pid = self.find_account_window(acc, st)
+                    if pid:
+                        st["pid"] = pid
+                        return None, "in the existing Roblox window"
+                ticket = get_auth_ticket(acc["cookie"])
+                before = roblox_pids()
+                if not installer_running():
+                    break
+            else:
+                raise TimeoutError("Roblox installer restarted during launch")
+            started = time.time()
+            uri = build_launch_uri(ticket, acc["place_id"], acc.get("link_code", ""))
+            player, note = launch_roblox(uri, settings, self.stop_evt)
+            if self.stop_evt.is_set():
+                return None, ""
+            if note and self.app:
+                self.log(f"Launching {note}.", acc["name"], "info")
+            st["pid"] = self.pick_launched(acc, st, before, started + settings["launch_timeout_sec"],
+                                           since=started)
+            if st["pid"] or self.stop_evt.is_set() or st.get("update_failed") != "busy" or attempt:
+                return player, note
+            if self.app:
+                self.log("Roblox installers overlapped. Waiting to retry once.", acc["name"], "retry")
+
     def pick_launched(self, acc, st, before, deadline, since=None):
         """The process that ended up running this launch's game, or None.
 
@@ -2864,9 +3009,6 @@ class Engine(threading.Thread):
         st["update_failed"] = False
         while time.time() < deadline and not self.stop_evt.is_set():
             now = time.time()
-            if since is not None and roblox_update_failed(since):
-                st["update_failed"] = True
-                return None
             procs = [p for p in _roblox_procs()
                      if not _idle_tray(p) and p["pid"] not in before and is_alive(p["pid"])]
             for p in procs:
@@ -2884,11 +3026,16 @@ class Engine(threading.Thread):
                 if self.wait(1):
                     return None
                 if is_alive(pid):
-                    return pid
-                continue
+                    who = window_userid(pid) if uid else None
+                    if (uid and who == uid) or (who is None and not installer_running()):
+                        return pid
             settled = [p["pid"] for p in procs if now - first_seen[p["pid"]] >= self.STUB_GRACE_SEC
                        and (not uid or window_userid(p["pid"]) in (None, uid))]
-            if settled:
+            if since is not None:
+                st["update_failed"] = installer_failure(since)
+                if st["update_failed"]:
+                    return None
+            if settled and not installer_running():
                 return min(settled)
             if self.wait(1):
                 return None
@@ -3036,6 +3183,14 @@ class Engine(threading.Thread):
 
     # -- main loop
     def run(self):
+        try:
+            custom_player(self.settings())
+            if not self.stop_evt.is_set():
+                self.run_accounts()
+        except PlayerError as exc:
+            self.app.post("player_error", str(exc))
+
+    def run_accounts(self):
         self.log("Auto-rejoin started.", level="info")
         next_heartbeat = time.time() + HEARTBEAT_SEC
         try:
@@ -3153,10 +3308,7 @@ class Engine(threading.Thread):
         st = self.st(acc["id"])
         if st["force"]:
             st["force"] = False
-            if is_alive(st["pid"]):
-                kill(st["pid"])
-                self.wait(2)
-            self.launch(acc, st, "Rejoin requested")
+            self.restart(acc, st, "Rejoin requested")
             return
 
         cooling = time.time() < st["next_try"]
@@ -3222,9 +3374,7 @@ class Engine(threading.Thread):
             if st["hung"] == 1:
                 self.log("Stopped responding - watching it.", acc["name"], "warning")
             if st["hung"] >= HUNG_CHECKS_BEFORE_REJOIN:
-                kill(st["pid"])
-                self.wait(2)
-                self.launch(acc, st, "Window frozen (Not Responding)")
+                self.restart(acc, st, "Window frozen (Not Responding)")
                 return
             self.status(acc["id"], "Window not responding - watching")
         elif st["hung"]:
@@ -3233,8 +3383,11 @@ class Engine(threading.Thread):
 
     def restart(self, acc, st, reason):
         """Close this account's Roblox window and join again."""
-        kill(st["pid"])
-        self.wait(2)
+        custom_player(self.settings())
+        if is_alive(st["pid"]):
+            kill(st["pid"])
+            if self.wait(2):
+                return
         self.launch(acc, st, reason)
 
     def read_new_log(self, st):
@@ -3263,6 +3416,7 @@ class Engine(threading.Thread):
 
     def launch(self, acc, st, reason=None):
         s = self.settings()
+        custom_player(s)
         if reason and reason != "Rejoin requested":
             if st["awaiting"]:  # the last rejoin didn't get it back in game
                 self.app.post("stat", "fail", acc["id"], None)
@@ -3304,32 +3458,19 @@ class Engine(threading.Thread):
         started = time.time()
         self.close_duplicates(acc, st)
         try:
-            ticket = get_auth_ticket(acc["cookie"])
+            player, _ = self.dispatch_game(acc, st, s)
+        except PlayerError:
+            raise
         except Exception as e:
             self.retry_later(acc, st, "Cookie expired" if "expired" in str(e) else f"Launch failed: {e}")
             return
-
-        before = roblox_pids()
-        folder, note = launch_roblox(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")), s)
-        if note:
-            self.log(f"Launching {note}.", acc["name"], "info")
-        if st["uid"]:
-            position_when_ready(st["uid"], acc)
-
-        # Roblox often hands the launch to its tray process: the process we started exits
-        # straight away and the game shows up in the tray process instead. So only accept
-        # a process that's still alive a few seconds later.
-        st["pid"] = self.pick_launched(acc, st, before, time.time() + s["launch_timeout_sec"],
-                                       since=started)
+        if self.stop_evt.is_set():
+            return
 
         if not st["pid"]:
             if st.get("update_failed") and not self.stop_evt.is_set():
-                open_now = sum(1 for p in _roblox_procs() if p["game"])
-                self.log("Roblox tried to update or repair itself for this launch and failed, "
-                         f"because {open_now} open Roblox window(s) are using its files. Close "
-                         "every Roblox window (Kill All) so the update can finish, then start "
-                         "again.", acc["name"], "warning")
-                self.retry_later(acc, st, "Roblox update blocked by open windows")
+                self.retry_later(acc, st, "Roblox installer conflict" if st["update_failed"] == "busy"
+                                 else "Roblox installation failed")
                 return
             if not self.stop_evt.is_set():
                 # only now say the launch record may be to blame: before a launch it's just
@@ -3344,12 +3485,12 @@ class Engine(threading.Thread):
                              "once to reset it.", acc["name"], "warning")
                 self.retry_later(acc, st, "Client never opened")
             return
-        if folder:
-            # an already running Roblox (e.g. its tray process) can take the launch over
+        if st["uid"]:
+            position_when_ready(st["uid"], acc)
+        if player:
             try:
-                if not Path(psutil.Process(st["pid"]).exe()).is_relative_to(folder):
-                    self.log("Roblox handed this launch to a window on another version, so it may "
-                             "be on the newest one. Close every Roblox window to fix it.",
+                if Path(psutil.Process(st["pid"]).exe()) != player:
+                    self.log("Roblox redirected this launch to a different version. Keeping the window open.",
                              acc["name"], "warning")
             except (psutil.Error, ValueError):
                 pass
@@ -3484,10 +3625,11 @@ class PresenceWatcher(threading.Thread):
             if info is None:
                 if now < self.retry_log.get(pid, 0):
                     continue
-                self.retry_log[pid] = now + 1
                 path = find_log_for_pid(pid) if is_alive(pid) else None
                 if not path:
+                    self.retry_log[pid] = now + 0.5
                     continue
+                self.retry_log.pop(pid, None)
                 info = self.windows[pid] = {"path": path, "pos": 0, "uid": None,
                                             "join": -1, "dc": -1, "home": -1, "reason": ""}
             try:
@@ -3510,7 +3652,7 @@ class PresenceWatcher(threading.Thread):
         if size == info["pos"]:
             return
         if size < info["pos"]:
-            info.update(pos=0, uid=None, join=-1, dc=-1, home=-1, reason="", tail=b"")
+            info.update(pos=0, uid=None, uid_start=-1, join=-1, dc=-1, home=-1, reason="", tail=b"")
         with path.open("rb") as f:
             f.seek(info["pos"])
             chunk = f.read()
@@ -3523,12 +3665,20 @@ class PresenceWatcher(threading.Thread):
         # Log markers are ASCII. One character per byte keeps offsets comparable
         # with the engine's binary log cursor even after non-ASCII chat messages.
         text = raw.decode("latin1")
-        uid = last_userid(text)
-        if uid and uid != info["uid"]:
-            info.update(uid=uid, join=-1, dc=-1, home=-1, reason="")
-            start = list(USERID_RE.finditer(text))[-1].start()
-            base += start
-            text = text[start:]
+        # Roblox can log the join before the first user ID, even in a prior write.
+        # Only discard earlier events when the tray actually switches accounts.
+        start = 0
+        for match in USERID_RE.finditer(text):
+            uid = int(match.group(1))
+            offset = base + match.start()
+            if not uid or offset < info.get("uid_start", -1):
+                continue
+            if info["uid"] is not None and uid != info["uid"] and offset != info.get("uid_start"):
+                info.update(join=-1, dc=-1, home=-1, reason="")
+                start = match.start()
+            info.update(uid=uid, uid_start=offset)
+        base += start
+        text = text[start:]
         join, dc, home, reason = log_marks(text, patterns)
         if join >= 0:
             info["join"] = max(info["join"], base + join)
@@ -3689,20 +3839,33 @@ def position_when_ready(uid, acc, timeout=180):
     threading.Thread(target=run, daemon=True).start()
 
 
-def quick_launch(acc, settings):
+def quick_launch(acc, settings, stop=None, app=None):
     """Launch this account into its game, nothing else (used by Launch Selected when
     auto-rejoin is off). First closes any Roblox window already logged into it: two
     windows on one account keep kicking each other. Returns the version note for the log."""
     if not acc.get("place_id"):
         raise RuntimeError("no game set (Edit the account to add one)")
+    custom_player(settings)  # verify before closing any running game
     uid = int(get_user(acc["cookie"])["id"])
+    worker = Engine(app)
+    if stop is not None:
+        worker.stop_evt = stop
+    st = worker.st(acc["id"])
+    st["uid"] = uid
     old = [pid for pid in roblox_pids() if window_userid(pid) == uid]
+    if worker.stop_evt.is_set():
+        return
     for pid in old:
         kill(pid)
-    if old:
-        time.sleep(2)
-    ticket = get_auth_ticket(acc["cookie"])
-    _, note = launch_roblox(build_launch_uri(ticket, acc["place_id"], acc.get("link_code", "")), settings)
+    if old and worker.wait(2):
+        return
+    _, note = worker.dispatch_game(acc, st, settings)
+    if worker.stop_evt.is_set():
+        return
+    if not st["pid"]:
+        if st.get("update_failed") == "busy":
+            raise RuntimeError("Roblox installer conflict persisted after retry")
+        raise RuntimeError("Roblox installation failed" if st.get("update_failed") else "Client never opened")
     position_when_ready(uid, acc)
     return note
 
@@ -4121,11 +4284,12 @@ class App(tk.Tk):
         self.after(1, self.watcher.start)
         self.after(100, self.start_web)
         self.after(200, lambda: threading.Thread(target=self.watch_roblox_updates, daemon=True).start())
-        self.after(500, lambda: threading.Thread(target=self.keep_roblox_versions, daemon=True).start())
 
+        self.closing_players = False
+        self.auto_start_timer = None
         if not grab_singleton_mutex():
-            self.write_log("WARNING: Roblox was already open when this app started. Close every Roblox "
-                           "window and reopen this app, or Roblox will only allow one window.")
+            self.bar.configure(text="Multi-instance unavailable. Close Roblox before launching.")
+            self.after(1000, self.retry_multi_instance)
 
         self.wizard = None
         if not self.cfg.get("onboarded"):
@@ -4135,7 +4299,7 @@ class App(tk.Tk):
             else:
                 self.after(300, self.open_wizard)
         if self.cfg["settings"].get("auto_start") and any(a["enabled"] for a in self.cfg["accounts"]):
-            self.after(2500, self.auto_start)
+            self.auto_start_timer = self.after(2500, self.auto_start)
         self.after(4000, self.check_for_update)
         self.after(3000, self.update_presence)  # Discord status (does nothing while off)
 
@@ -4510,8 +4674,14 @@ class App(tk.Tk):
                 elif ev[0] == "update_failed":
                     self.update_win.destroy()
                     messagebox.showerror("NeverIdle update", ev[1], parent=self)
+                elif ev[0] == "player_error":
+                    if getattr(self, "_player_error", None) != ev[1]:
+                        self._player_error = ev[1]
+                        messagebox.showerror("Roblox Version", ev[1], parent=self)
                 elif ev[0] == "web_cmd":
                     self.web_command(*ev[1:])
+                elif ev[0] == "players_closed":
+                    self.players_closed(ev[1], ev[2])
                 elif ev[0] == "alert":
                     self.discord_alert(*ev[1:])
                 elif ev[0] == "discord_sent":
@@ -5564,12 +5734,9 @@ class App(tk.Tk):
         row(1, "Launch Gap (seconds)", self.delay, MIN_LAUNCH_GAP, 120, self.save_delay)
 
         ttk.Label(body, text="Roblox Version").grid(row=2, column=0, sticky="w", pady=(px(14), 0))
-        ver = tk.StringVar(value=self.cfg["settings"].get("roblox_version", "newest"))
         pick = ttk.Frame(body)
         pick.grid(row=2, column=1, sticky="e", padx=(px(16), 0), pady=(px(14), 0))
-        for text, value in (("Newest", "newest"), ("Previous", "previous")):
-            ttk.Radiobutton(pick, text=text, variable=ver, value=value,
-                            command=lambda: self.set_roblox_version(ver.get())).pack(side="left", padx=(px(6), 0))
+        self.version_picker(win, pick)
 
         def close():
             self.save_interval()
@@ -5617,19 +5784,99 @@ class App(tk.Tk):
         y = self.winfo_rooty() + self.winfo_height() - win.winfo_reqheight() - px(60)
         win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
 
-    def keep_roblox_versions(self):
-        """Every 10 minutes: save a copy of a newly installed Roblox version, so it's still
-        there for Roblox Version -> Previous after Roblox updates and deletes it."""
-        while True:
-            try:
-                for label in save_installed_versions():
-                    self.post("log", f"Saved a copy of Roblox {label} (for Roblox Version: Previous).", None)
-            except Exception:
-                pass
-            time.sleep(600)
+    def version_picker(self, win, pick):
+        settings = self.cfg["settings"]
+        choice = tk.StringVar(win, settings["roblox_version"])
+        hint = tk.StringVar(win)
+
+        def refresh():
+            choice.set(settings["roblox_version"])
+            if choice.get() == "current":
+                hint.set("Pinned to " + settings["roblox_current_build"])
+                return
+            path = Path(settings.get("roblox_player_path") or "")
+            hint.set(f"{path.parent.name}/{path.name}" if choice.get() == "custom" else "")
+
+        def save(mode, path=None):
+            with self.lock:
+                updated = dict(settings, roblox_version=mode)
+                if mode == "current":
+                    updated["roblox_current_build"] = path
+                elif path:
+                    updated["roblox_player_path"] = str(path)
+                try:
+                    save_config(dict(self.cfg, settings=updated))
+                except OSError:
+                    return False
+                settings.update(updated)
+            self._player_error = None
+            return True
+
+        def select(mode, path=None):
+            saved = save(mode, path)
+            refresh()
+            if not saved:
+                messagebox.showerror("Roblox Version", "Could not save the selected version.", parent=win)
+
+        def browse():
+            refresh()  # Keep the saved choice until validation succeeds.
+            old = settings.get("roblox_player_path")
+            initial = Path(old).parent if old else ROBLOX_VERSIONS_DIR
+            filename = filedialog.askopenfilename(parent=win, title="Choose Roblox game client",
+                initialdir=str(initial) if initial.is_dir() else None,
+                filetypes=[("Roblox game client", "*.exe")])
+            if not filename:
+                return
+            check("custom", filename)
+
+        def check(mode, filename=None):
+            refresh()
+            current.state(["disabled"])
+            latest.state(["disabled"])
+            custom.state(["disabled"])
+            hint.set("Checking Roblox player…")
+            result = queue.Queue()
+
+            def verify():
+                try:
+                    result.put(pin_current_player() if mode == "current" else
+                               custom_player({"roblox_version": "custom", "roblox_player_path": filename}))
+                except PlayerError as exc:
+                    result.put(exc)
+
+            def finish():
+                try:
+                    value = result.get_nowait()
+                except queue.Empty:
+                    win.after(50, finish)
+                    return
+                current.state(["!disabled"])
+                latest.state(["!disabled"])
+                custom.state(["!disabled"])
+                if isinstance(value, PlayerError):
+                    refresh()
+                    messagebox.showerror("Roblox Version", str(value), parent=win)
+                else:
+                    select(mode, value)
+
+            threading.Thread(target=verify, daemon=True).start()
+            win.after(50, finish)
+
+        current = ttk.Radiobutton(pick, text="Current", variable=choice, value="current",
+                                  command=lambda: check("current"))
+        latest = ttk.Radiobutton(pick, text="Latest", variable=choice, value="newest",
+                                 command=lambda: select("newest"))
+        custom = ttk.Radiobutton(pick, text="Custom", variable=choice, value="custom", command=browse)
+        current.grid(row=0, column=0)
+        latest.grid(row=0, column=1, padx=(px(10), 0))
+        custom.grid(row=0, column=2, padx=(px(10), 0))
+        ttk.Label(pick, textvariable=hint, style="Section.TLabel", wraplength=px(240),
+                  justify="right").grid(row=1, column=0, columnspan=3, sticky="e")
+        self.refresh_version_picker = refresh
+        refresh()
 
     def watch_roblox_updates(self):
-        """Check independently of disk backups and post only changes to the UI."""
+        """Post Roblox version changes independently of the selected player."""
         stop = self.watcher.stop_evt
         last = None
         while not stop.is_set():
@@ -5643,18 +5890,6 @@ class App(tk.Tk):
                     self.post("roblox_version", version)
                     last = version
             stop.wait(max(0, started + VERSION_POLL_SECONDS - time.monotonic()))
-
-    def set_roblox_version(self, choice):
-        with self.lock:
-            self.cfg["settings"]["roblox_version"] = choice
-        self.persist()
-        if choice == "previous":
-            prev = previous_version()
-            self.write_log(f"New launches will use the previous Roblox version ({version_label(prev)})."
-                           if prev else "No previous Roblox version is saved yet, so launches stay on "
-                           "the newest until Roblox updates (NeverIdle saves the old one then).")
-        else:
-            self.write_log("New launches will use the newest Roblox version.")
 
     def save_delay(self):
         try:
@@ -5674,6 +5909,27 @@ class App(tk.Tk):
             self.cfg["settings"]["check_interval_sec"] = v
         self.persist()
 
+    def retry_multi_instance(self):
+        if self.closing_players:
+            return
+        if not grab_singleton_mutex():
+            self.after(1000, self.retry_multi_instance)
+        elif not self.engine:
+            self.bar.configure(text="Idle")
+
+    def launch_ready(self):
+        if self.closing_players:
+            return False
+        if grab_singleton_mutex():
+            if not self.engine:
+                self.bar.configure(text="Idle")
+            return True
+        self.bar.configure(text="Multi-instance unavailable. Close Roblox before launching.")
+        messagebox.showwarning(APP_TITLE, "Multi-instance mode is unavailable. Starting now could "
+                               "replace an open Roblox window.\n\nClose Roblox, or use Select All "
+                               "and Kill All Instances. Then press Start again.", parent=self)
+        return False
+
     def start(self):
         if not any(a["enabled"] for a in self.snapshot_accounts()):
             messagebox.showinfo(APP_TITLE, "Add at least one enabled account first.", parent=self)
@@ -5682,6 +5938,9 @@ class App(tk.Tk):
             messagebox.showinfo(APP_TITLE, "Still rejoining the selected accounts - press start "
                                            "again once that's done.", parent=self)
             return
+        if not self.launch_ready():
+            return
+        self._player_error = None
         self.engine = Engine(self)
         self.engine.start()
         self.session_started = time.time()
@@ -5690,10 +5949,10 @@ class App(tk.Tk):
     def update_kill_label(self, _e=None):
         """Kill / Kill (2) / Kill all, depending on what's selected."""
         rows, sel = self.tree.get_children(), self.tree.selection()
-        if len(sel) <= 1:
-            text = "Kill Instance"
-        elif set(sel) == set(rows):
+        if sel and set(sel) == set(rows):
             text = "Kill All Instances"
+        elif len(sel) <= 1:
+            text = "Kill Instance"
         else:
             text = f"Kill Instances ({len(sel)})"
         if self.kill_btn.cget("text") != text:
@@ -5740,72 +5999,50 @@ class App(tk.Tk):
                            a["name"], "warning")
 
     def kill_all(self):
-        """Close every Roblox window and background process."""
-        procs = _roblox_procs()
-        if not procs:
-            self.write_log("No Roblox windows are open.")
+        """All accounts selected means every Player, including untracked windows."""
+        if self.closing_players:
             return
-        games = sum(1 for p in procs if not _idle_tray(p))
-        msg = f"Close all {games} Roblox window(s)"
-        if len(procs) > games:
-            msg += f" and {len(procs) - games} background tray process(es)"
-        msg += "?"
-        if self.engine:
-            msg += "\n\nAuto-rejoin will be stopped too, or it would just open them again."
-        if not messagebox.askyesno(APP_TITLE, msg, parent=self):
-            return
-        self.close_all_now(procs)
+        if messagebox.askyesno(APP_TITLE, "Close every Roblox Player on this PC, including "
+                               "untracked windows and background players?\n\n"
+                               "This also stops auto-rejoin and pending launches.", parent=self):
+            self.close_all_now()
 
-    def close_all_now(self, procs=None):
-        procs = _roblox_procs() if procs is None else procs
+    def close_all_now(self):
+        if self.closing_players:
+            return
+        self.closing_players = True
+        self.kill_btn.state(["disabled"])
         if self.engine:
             self.stop()
-        batch = getattr(self, "oneshot", None)
-        batch_running = bool(batch and batch.is_alive())
-        if batch_running:  # Launch Selected still working through its list: stop it
+        if getattr(self, "oneshot_stop", None):
             self.oneshot_stop.set()
-            self.write_log("Cancelled the remaining launches.", level="warning")
-        for p in procs:
-            if p["tray"]:
-                try:
-                    _remove_tray_icons(p["pid"])  # no ghost tray icons left behind
-                except Exception:
-                    pass
-            kill(p["pid"])
-        self.write_log(f"Killed all Roblox instances ({len(procs)} process(es)).")
-        if batch_running:
-            # a launch already handed to Roblox can still open its window a few seconds
-            # from now: close windows that open after this point logged into one of that
-            # batch's accounts (anything else, e.g. Roblox you open yourself, stays)
-            since, ids = time.time() - 1, {pp["pid"] for pp in procs}
-            batch_accs = list(getattr(self, "oneshot_accounts", []))
+        if self.auto_start_timer is not None:
+            self.after_cancel(self.auto_start_timer)
+            self.auto_start_timer = None
+        self.bar.configure(text="Closing Roblox players?")
 
-            def sweep():
-                uids = set()
-                for acc in batch_accs:
-                    try:
-                        uids.add(int(get_user(acc["cookie"])["id"]))
-                    except Exception:
-                        pass
-                if not uids:
-                    return
-                batch.join(timeout=30)
-                deadline = time.time() + 20
-                while time.time() < deadline:
-                    time.sleep(2)
-                    for p in _roblox_procs():
-                        if p["pid"] in ids or p["started"] < since or _idle_tray(p):
-                            continue
-                        who = window_userid(p["pid"])
-                        if who is None:
-                            continue  # hasn't logged who it is yet: look again next round
-                        ids.add(p["pid"])
-                        if who in uids:
-                            kill(p["pid"])
-                            self.post("log", f"Closed a window from the cancelled launches "
-                                             f"(PID {p['pid']}).", None, "warning")
+        def worker():
+            try:
+                self.post("players_closed", *close_players())
+            except Exception:
+                self.post("players_closed", 0, None)
 
-            threading.Thread(target=sweep, daemon=True).start()
+        threading.Thread(target=worker, daemon=True).start()
+
+    def players_closed(self, closed, remaining):
+        self.closing_players = False
+        self.kill_btn.state(["!disabled"])
+        self.watcher.wake.set()
+        self.watcher.network_wake.set()
+        if remaining is None or remaining:
+            msg = ("Could not check all Roblox processes." if remaining is None else
+                   f"{remaining} Roblox Player process(es) are still running.")
+            self.bar.configure(text=msg)
+            messagebox.showwarning(APP_TITLE, msg + " Check Task Manager before trying again.", parent=self)
+            return
+        self.write_log(f"Closed {closed} Roblox Player process(es).")
+        self.bar.configure(text="Idle")
+        self.launch_ready()
 
     def stop(self):
         if self.engine:
@@ -5839,6 +6076,9 @@ class App(tk.Tk):
             self.rejoin_ids(sel)
 
     def rejoin_ids(self, sel):
+        if not self.launch_ready():
+            return
+        self._player_error = None
         if self.engine:  # auto-rejoin is on: let it do it, so it keeps watching them
             for i in sel:
                 self.engine.command("rejoin", i)
@@ -5855,7 +6095,6 @@ class App(tk.Tk):
         self.write_log(f"Launching {len(accs)} selected account(s).")
 
         stop = self.oneshot_stop = threading.Event()
-        self.oneshot_accounts = accs
 
         def worker():
             for n, acc in enumerate(accs):
@@ -5863,8 +6102,13 @@ class App(tk.Tk):
                     return
                 started = time.time()
                 try:
-                    note = quick_launch(acc, settings)
+                    note = quick_launch(acc, settings, stop, self)
+                    if stop.is_set():
+                        return
                     self.post("log", f"Launched {note}." if note else "Launched.", acc["name"])
+                except PlayerError as exc:
+                    self.post("player_error", str(exc))
+                    return
                 except Exception as e:
                     self.post("log", f"Couldn't launch: {e}", acc["name"])
                 if n < len(accs) - 1 and stop.wait(max(0, gap - (time.time() - started))):
@@ -5906,6 +6150,7 @@ class App(tk.Tk):
             self.write_log("Remote is off.")
 
     def auto_start(self):
+        self.auto_start_timer = None
         if not self.engine:
             self.write_log("Starting auto-rejoin (Start Rejoining When NeverIdle Opens is on).")
             self.start()
@@ -6024,6 +6269,9 @@ class App(tk.Tk):
                                             roblox_version=options["version"],
                                             auto_start=options["auto"], close_to_tray=options["tray"])
             self.persist()
+            self._player_error = None
+            if self.settings_win and self.settings_win.winfo_exists():
+                self.refresh_version_picker()
             return
         if cmd == "alerts":
             with self.lock:
@@ -6047,10 +6295,7 @@ class App(tk.Tk):
                 self.write_log(f"{who}: can't start yet - still launching the last batch.", level="warning")
                 return
             self.write_log(f"Start pressed on {who}.")
-            self.engine = Engine(self)
-            self.engine.start()
-            self.session_started = time.time()
-            self.set_running(True)
+            self.start()
         elif cmd == "stop":
             if self.engine:
                 self.write_log(f"Stop pressed on {who}.")
@@ -6062,10 +6307,7 @@ class App(tk.Tk):
                 self.rejoin_ids(ids)
         elif cmd == "close_all":
             self.write_log(f"Close all pressed on {who}.", level="warning")
-            if _roblox_procs() or self.engine:
-                self.close_all_now()
-            else:
-                self.write_log("No Roblox windows are open.")
+            self.close_all_now()
         elif not a:
             return
         elif cmd == "rejoin":

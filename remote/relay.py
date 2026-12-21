@@ -825,7 +825,7 @@ function renderAccounts(d) {
   for (const id of selected) if (!accounts.some(a => a.id === id)) selected.delete(id);
   if (dragging) return;
   const n = selected.size;
-  $('kill').textContent = n <= 1 ? 'Kill Instance' : n === accounts.length ? 'Kill All Instances' : 'Kill Instances (' + n + ')';
+  $('kill').textContent = n && n === accounts.length ? 'Kill All Instances' : n <= 1 ? 'Kill Instance' : 'Kill Instances (' + n + ')';
   $('accs').innerHTML = d.accounts.length ? d.accounts.map(a => `
     <div class="acc ${esc(a.tag || 'idle')}${control ? ' can' : ''}${control && selected.has(a.id) ? ' open' : ''}" draggable="${control && modern}" data-id="${esc(a.id)}">
       <div class="top"><span class="ck">${a.enabled ? '✓' : ''}</span><span class="n">${esc(a.name)}</span>
@@ -966,7 +966,7 @@ $('launch').onclick = () => selection(ids => send('launch_selected','Launch requ
 $('toggle').onclick = () => selection(ids => send('toggle_selected','Updating accounts...',ids));
 $('kill').onclick = () => selection(ids => {
   if (ids.length === accounts.length) {
-    if (confirm('Close every Roblox window on the PC and stop auto-rejoin?')) send('close_all','Closing all...');
+    if (confirm('Close every Roblox Player on this PC, including untracked windows and background players? This stops auto-rejoin and pending launches.')) send('close_all','Closing all...');
   } else if (confirm('Close ' + ids.length + ' selected window(s)?' + (running || !modern ? ' The accounts will also be disabled.' : '')))
     send('kill_selected','Closing...',ids);
 });
@@ -993,7 +993,11 @@ $('settings').onclick = () => {
   if (!control || !modern) return document.querySelector('[data-v=stats]').click();
   panel('Settings', `<label>Check Interval (seconds)<input type="number" required min="5" max="300" id="interval" value="${prefs.interval}"></label>
     <label>Launch Gap (seconds)<input type="number" required min="3" max="120" id="gap" value="${prefs.gap}"></label>
-    <label>Roblox Version<select id="version"><option value="newest">Newest</option><option value="previous">Previous</option></select></label>
+    <label>Roblox Version<select id="version">${'currentAvailable' in prefs
+      ? (prefs.currentAvailable ? '<option value="current">Current</option>' : '<option value="current" disabled>Current (choose on PC)</option>')
+      : ''}<option value="newest">Latest</option>${'customAvailable' in prefs
+      ? (prefs.customAvailable ? '<option value="custom">Custom</option>' : '<option value="custom" disabled>Custom (choose on PC)</option>')
+      : '<option value="previous">Previous</option>'}</select></label>
     <label><input id="autoStart" type="checkbox">Auto-Rejoin on Startup</label>
     <label>Close Settings<select id="tray"><option value="tray">Minimize to Tray</option><option value="exit">Exit App</option></select></label>
     <button type="button" class="btn" id="more">Open full settings on PC</button>

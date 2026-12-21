@@ -22,6 +22,16 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 
 ## Features
 
+In **Settings → Roblox Version**, choose how NeverIdle starts Roblox for all accounts.
+
+- **Current** pins the installed production build when you select it. NeverIdle remembers the build across restarts. Click **Current** again to refresh it. If the production build is missing, update Roblox using **Latest** first.
+- **Latest** uses the normal Roblox launcher, which can switch builds between launches.
+- **Custom** lets you choose a signed `RobloxPlayerBeta.exe` in its complete version folder alongside `RobloxPlayerBeta.dll` and `content`. Click **Custom** again to change the file.
+
+The choice applies to new launches and rejoins. Existing games stay open. Roblox may require a newer client. Remote can switch to a player you've already chosen on the PC.
+
+NeverIdle waits for active Roblox installers before launching. **Current** spaces launches at least eight seconds apart to catch delayed background updates. If Roblox reports that another installer is running, NeverIdle checks for an existing window for that account before retrying once with a fresh ticket. Auto-rejoin keeps its normal retry schedule if the conflict persists.
+
 | Feature | Description |
 |:---|:---:|
 | Multiple Windows | Run several Roblox windows at once, one account each |
@@ -46,7 +56,7 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 | Setup Wizard | Walks you through adding accounts and picking startup options on first launch |
 | In-app Updates | Click **Update**, then **Install now** to download and verify the installer. NeverIdle restarts and leaves Roblox windows open. |
 
-## Preview (Version 1.2.7)
+## Preview (Version 1.2.8)
 
 ![NeverIdle showing eight accounts, six online, with usernames and process IDs hidden](docs/neveridle-1.2.5.png)
 

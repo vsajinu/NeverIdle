@@ -35,6 +35,33 @@ class FastDetectionTests(unittest.TestCase):
         self.w.scan()
         self.ui.post.reset_mock()
 
+    def test_join_before_first_user_id_on_initial_scan(self):
+        self.w.windows.clear()
+        self.path.write_bytes(b"setStage: (stage:UGCGame)\n! Joining game\n" + b"x"*367 + b"\nuserid:42\n")
+        self.w.scan()
+        self.assertEqual(self.w.last["a"], "game")
+
+    def test_join_survives_late_and_split_identity(self):
+        self.w.windows.clear()
+        self.path.write_bytes(b"! Joining game\n" + b"x"*400)
+        self.w.scan()
+        for part in (b"\nuserid:4", b"2\n"):
+            with self.path.open("ab") as f:
+                f.write(part)
+            self.w.scan()
+        self.assertEqual(self.w.last["a"], "game")
+        self.ui.post.assert_any_call("presence", "a", "game")
+
+    def test_tray_switch_does_not_inherit_previous_game(self):
+        self.w.windows.clear()
+        self.path.write_bytes(b"userid:99\n! Joining game\nuserid:42\n")
+        self.w.scan()
+        self.assertEqual(self.w.last["a"], "online")
+        with self.path.open("ab") as f:
+            f.write(b"! Joining game\nuserid:42\n")
+        self.w.scan()
+        self.assertEqual(self.w.last["a"], "game")
+
     def test_normal_close_overrides_stale_network_and_reopen(self):
         self.game_windows.return_value = []
         self.is_alive.return_value = False
