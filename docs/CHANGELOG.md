@@ -19,6 +19,7 @@ No new features in this release.
 - Fixed one account's unexpected error silently turning off auto-rejoin for every account. NeverIdle now retries that account and tells you.
 - Fixed NeverIdle not opening when Windows can no longer unlock your saved logins, such as after moving to another PC. It now backs up your settings, resets only what can't be unlocked, and tells you what to add again.
 - Fixed an expired login showing as a Roblox update risk. It now says the cookie expired.
+- Fixed a rare case where NeverIdle could close another program that Windows had given a closed Roblox window's process ID.
 
 The installer is unsigned, so Windows SmartScreen may show a warning.
 

@@ -1948,7 +1948,10 @@ def kill(pid):
     if not pid:
         return
     try:
-        psutil.Process(pid).kill()
+        p = psutil.Process(pid)
+        if not is_player_process(p, p.name()):
+            return  # Windows gave a closed player's PID to another program
+        p.kill()
     except psutil.Error:
         return
     mark_killed(pid)
