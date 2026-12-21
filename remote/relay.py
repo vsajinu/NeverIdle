@@ -281,7 +281,9 @@ HEADERS = {
 
 
 async def page(_request):
-    return web.Response(text=PAGE, content_type="text/html", headers=HEADERS)
+    response = web.Response(text=PAGE, content_type="text/html", headers=HEADERS)
+    response.enable_compression()  # only for browsers that ask for it
+    return response
 
 
 async def icon(_request):

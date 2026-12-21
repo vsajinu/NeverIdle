@@ -81,3 +81,9 @@ class RelayLimitTests(unittest.IsolatedAsyncioTestCase):
             await self.pc(3, **a)
         for i in range(4, 8):  # without a certain address there is no such limit
             await self.pc(i)
+
+    async def test_page_is_compressed_when_asked(self):
+        for encoding, expected in (("gzip", "gzip"), ("identity", None)):
+            page = await self.client.get("/", headers={**PROXY, "Accept-Encoding": encoding})
+            self.assertEqual(page.headers.get("Content-Encoding"), expected)
+            self.assertEqual(await page.text(), relay.PAGE)
