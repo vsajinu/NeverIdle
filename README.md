@@ -52,7 +52,7 @@ NeverIdle retries an installer conflict once only when no other players were ope
 | Add Accounts | Add an account by logging in normally or by pasting its cookie |
 | Browser | Opens Chrome already logged in as the account, with its own profile per account |
 | Per-Account Game | Each account can have its own public or private server. In **Edit → Positioning**, choose **Maximized** or **Saved** for launches and rejoins. Saved leaves the window unchanged until you save a layout. |
-| FPS Cap | Caps an account's Roblox window at 5, 10, 15, 20, 30, 45 or 60 FPS to save CPU and GPU. Works on windows that are already open, and the window you're using always runs at full speed |
+| FPS Cap | Caps an account's Roblox window at 5, 10, 15, 20, 30, 45 or 60 FPS to save CPU and GPU. Works on windows that are already open, including the one you're using |
 | Kill | Closes the selected accounts' Roblox windows. With every account selected it reads **Kill All** and closes every Roblox window |
 | Hide Username/PID | Hides account names and process IDs for screen sharing |
 | Tray Cleanup | Closes Roblox's leftover background tray processes, but never the one Roblox still needs |

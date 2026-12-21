@@ -14,7 +14,7 @@ NeverIdle - Roblox multi-account auto rejoiner (Windows desktop app)
 - If the internet is down, waits for it to come back before rejoining
 - Lets several Roblox windows run at once (open this app BEFORE Roblox)
 
-Settings and accounts are saved to config.json next to this file.
+Settings and accounts are saved to %LOCALAPPDATA%\\NeverIdle\\config.json.
 """
 
 import hashlib
@@ -270,7 +270,6 @@ BORDER = "#0d0d0d"    # button edges
 EDGE = "#828790"      # frame around the list and log
 FG = "#ffffff"
 FG_DIM = "#a0a0a0"    # hint text
-SELECT = "#0078d4"    # Windows blue
 CARD = FIELD          # panels
 ROW_ALT = FIELD       # no stripes
 ACCENT = "#0078d4"
@@ -282,12 +281,6 @@ GREEN = "#34d399"
 YELLOW = "#fbbf24"
 RED = "#f87171"
 FONT = "Segoe UI"
-
-
-def _mix(c1, c2, t):
-    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
-    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
-    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
 SCALE = 1.0  # screen DPI / 96, set once the window exists
@@ -401,9 +394,6 @@ class DarkMessages:
 
     def askyesno(self, title=None, message="", **kw):
         return self._show(title, message, "question", [("Yes", True), ("No", False)], **kw)
-
-    def askokcancel(self, title=None, message="", **kw):
-        return self._show(title, message, "question", [("OK", True), ("Cancel", False)], **kw)
 
 
 messagebox = DarkMessages()  # every pop-up in the app uses the dark theme
@@ -4009,11 +3999,6 @@ class _RECT(ctypes.Structure):
                 ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
-class _MONITORINFO(ctypes.Structure):
-    _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", _RECT), ("rcWork", _RECT),
-                ("dwFlags", ctypes.c_ulong)]
-
-
 class _WindowPlacement(ctypes.Structure):
     _fields_ = [("length", ctypes.c_uint), ("flags", ctypes.c_uint),
                 ("showCmd", ctypes.c_uint), ("minimum", ctypes.c_long * 2),
@@ -6436,7 +6421,7 @@ class App(tk.Tk):
         if self.auto_start_timer is not None:
             self.after_cancel(self.auto_start_timer)
             self.auto_start_timer = None
-        self.bar.configure(text="Closing Roblox players?")
+        self.bar.configure(text="Closing Roblox players…")
 
         def worker():
             try:
