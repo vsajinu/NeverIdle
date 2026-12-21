@@ -1,93 +1,393 @@
-# NeverIdle update log
+# Update log
 
-## NeverIdle v1.2.9
+## v1.2.9
 
 ### New
 
-- NeverIdle checks an account’s last recorded Roblox build before launching it alongside other players. If the builds differ or the check fails, it pauses that account to protect open games.
-- Added **Client Changes (Ping)** to Discord alerts for experimental channels, player switches, and forced or background updates.
-- **Client Changes** also reports installer activity, failed installations, and changes to Roblox Player executables and DLLs.
-- Discord can now notify you when NeverIdle blocks a launch or stops auto-rejoin to protect other instances.
+- Added a build check before launching another account to help prevent an incompatible Roblox version from closing your other instances.
+- Added **Client Changes (Ping)** to Discord settings.
+- Get alerts for experimental Roblox channels, client switches, and forced or background updates.
+- Get notified when the installer starts or fails, or when Roblox Player files change or disappear.
+- Discord can now warn you when a launch is blocked or auto-rejoin stops to protect your other instances.
 
 ### Changes
 
-- **Roblox Updated** now detects production build changes even when the version number stays the same.
-- Roblox update alerts now support Discord role pings.
-- **Client Changes** groups related alerts and suppresses identical reports for 90 seconds.
-- Updated spacing and capitalization in Discord settings.
+- **Roblox Updated** now detects new builds even when the version number stays the same.
+- Roblox update alerts can now ping a Discord role.
+- **Client Changes** groups related alerts and skips repeats for 90 seconds.
+- Cleaned up spacing and capitalization in Discord settings.
 - Moved **Monitor** to the left of **Statistics**.
-- Grouped desktop files, documentation, and tests into dedicated folders in the repository.
+- Organized the desktop files, docs, and tests into separate folders on GitHub.
 
 ### Fixes
 
-- Stopped automatic retries for accounts paused by the build check. Use **Launch Selected** to recheck an account.
-- Prevented installer conflict retries when other Roblox players are open.
-- NeverIdle stops the launch queue and auto-rejoin if it detects a forced update or the loss of all previously open players during a multi-instance launch.
-- Added a follow-up check for delayed shutdowns after a new window appears.
-- Fixed **Launch Selected** missing alerts when Roblox redirects a launch to a different player.
+- Accounts that fail the build check no longer retry on their own. Click **Launch Selected** to check again.
+- Installer conflicts no longer trigger retries while other Roblox instances are open.
+- Auto-rejoin and queued launches now stop if Roblox forces an update during a multi-instance launch or if all your previous windows close.
+- Added an extra check for windows that close shortly after another account launches.
+- Fixed missing alerts when **Launch Selected** opens a different Roblox client than the one you picked.
 
-The installer has no Authenticode signature yet. Windows SmartScreen may warn.
+The installer is unsigned, so Windows SmartScreen may show a warning.
 
-**Windows 10 1809 or later, or Windows 11, x64** — Download `NeverIdle-Setup-1.2.9.zip`, extract it, and run `NeverIdle-Setup-1.2.9.exe`. If Windows SmartScreen warns on first run, click **More info → Run anyway** only if you trust the download.
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.9/NeverIdle-Setup-1.2.9.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
 
-## NeverIdle v1.2.8
+## v1.2.8
 
 ### New
 
-- **Current** in **Settings → Roblox Version** saves the installed production build for all launches and rejoins, even after restarting NeverIdle.
-- Select **Current** again to refresh the saved build.
-- **Custom** lets you choose a local Roblox client in Settings.
-- NeverIdle verifies the selected Roblox executable and DLL before launching accounts.
-- Remote supports switching between **Current**, **Latest**, and **Custom** after you set up the saved builds on your PC.
+- Choose **Current** under **Settings → Roblox Version** to keep using the same installed production build across launches, rejoins, and restarts. Click **Current** again to refresh it.
+- Choose **Custom** to pick a Roblox client on your PC. The executable and DLL are verified before launch.
+- Once you’ve set up your builds on the PC, you can switch between **Current**, **Latest**, and **Custom** from Remote.
 
 ### Changes
 
 - Replaced **Newest** and **Previous** with **Current**, **Latest**, and **Custom**.
-- Existing **Previous** settings switch to **Latest**, which uses the normal Roblox launcher.
+- If you used **Previous**, your setting switches to **Latest**, which uses the normal Roblox launcher.
 - Removed automatic Roblox version backups.
-- Reduced the local status check interval from 250 ms to 150 ms.
-- **Current** spaces launches at least 8 seconds apart to allow for delayed Roblox updates.
-- **Kill All Instances** closes Roblox Player processes across the PC, including background and untracked instances. Roblox Studio stays open.
-- **Kill All Instances** cancels pending launches and stops auto-rejoin.
+- Local status checks now run every 150 ms, down from 250 ms.
+- **Current** leaves at least 8 seconds between launches to give delayed Roblox updates time to start.
+- **Kill All Instances** stops auto-rejoin, cancels queued launches, and closes background and untracked Roblox players too. Roblox Studio stays open.
 
 ### Fixes
 
-- Fixed the blue status dot staying on after an account joined a game.
-- Fixed missed joins when Roblox logged the account ID after the game started.
-- NeverIdle waits for active Roblox installers to finish before launching another account.
-- **Launch Selected** and auto-rejoin retry once after an installer conflict if the account's window hasn't already opened.
-- Fixed old installer errors affecting later launches.
-- Fixed incorrect advice to close every Roblox window after an installer conflict.
-- Fixed multi-instance setup when Roblox was already running.
-- Added automatic retries when multi-instance setup fails.
-- Blocked launches that could replace existing Roblox windows when multi-instance mode is unavailable.
-- Fixed instances reopening after **Kill All Instances**.
-- Added warnings when Roblox processes cannot be closed.
+- Fixed the blue dot getting stuck when Roblox logged your account ID after you joined a game.
+- New launches wait for the Roblox installer to finish.
+- After an installer conflict, **Launch Selected** and auto-rejoin retry once if your window hasn’t already opened.
+- Old installer errors no longer affect later launches.
+- Removed the incorrect advice to close every Roblox window after an installer conflict.
+- Fixed multi-instance setup when Roblox was already open. Setup retries automatically if it fails.
+- Blocked launches that could replace an open game when multi-instance mode is unavailable.
+- Fixed players reopening after **Kill All Instances**. You’ll also see a warning if any couldn’t be closed.
 
-The installer has no Authenticode signature yet. Windows SmartScreen may warn.
+The installer is unsigned, so Windows SmartScreen may show a warning.
 
-**Windows 10 1809 or later, or Windows 11, x64** — Download `NeverIdle-Setup-1.2.8.zip`, extract it, and run `NeverIdle-Setup-1.2.8.exe`. If Windows SmartScreen warns on first run, click **More info → Run anyway** only if you trust the download.
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.8/NeverIdle-Setup-1.2.8.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
 
 ## v1.2.7
 
 ### New
 
-- Install future updates from NeverIdle. Click **Update**, then **Install now** to see download progress. NeverIdle verifies the download and restarts after installation. Roblox windows stay open.
+- Install future updates from the app. Click **Update**, then **Install now** to follow the download. The app verifies the installer and restarts while your Roblox windows stay open.
 
 ### Changes
 
-- NeverIdle opens while it scans for Roblox windows. The source launcher skips unnecessary package installs and runs rebuilds in the background.
-- Click an account to select it and click again to deselect it. Select multiple accounts without Ctrl. Double-click to edit or drag to reorder.
+- The main window opens while the app checks for running games.
+- Starting from source skips unnecessary package installs and builds in the background.
+- Click an account to select it and click again to deselect it. You can select multiple accounts without holding Ctrl.
+- Double-click to edit an account or drag it to change the launch order.
 
 ### Fixes
 
-- NeverIdle stops waiting for a game window when it detects that a Roblox update or repair failed.
-- The update popup stays the same size when the progress bar appears.
+- Fixed launches waiting for a game window after a Roblox update or repair had already failed.
+- The update window no longer jumps in size when the progress bar appears.
 
----
+The installer is unsigned, so Windows SmartScreen may show a warning.
 
-The installer has no Authenticode signature yet. Windows SmartScreen may show a warning.
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.7/NeverIdle-Setup-1.2.7.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
 
-**Windows 10 version 1809 or later, or Windows 11 (x64)** — Download [NeverIdle-Setup-1.2.7.zip](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.7/NeverIdle-Setup-1.2.7.zip). Right-click the ZIP, choose **Extract All**, then run `NeverIdle-Setup-1.2.7.exe` from the extracted folder. If SmartScreen warns on first run, select **More info**. Choose **Run anyway** only if you trust the download.
+## v1.2.6
 
-Users on v1.2.6 or earlier need to install v1.2.7 manually to enable future in-app updates.
+### New
+
+- Local window checks now run every 250 ms so you can spot disconnects and closed games sooner.
+
+### Changes
+
+- Slow internet requests no longer hold up local status checks.
+- Discord alerts go out without a fixed delay between messages and still respect Discord’s rate limits.
+
+![Performance comparison](https://raw.githubusercontent.com/vsajinu/NeverIdle/v1.2.6/docs/optimizations-1.2.6.png)
+
+### Fixes
+
+- Fixed duplicate alerts when two checks caught the same disconnect.
+- Fixed closed windows briefly showing as online because Roblox was still reporting the old status.
+- Fixed missed disconnects when Roblox split an error across two log writes.
+- Fixed local builds failing to rebuild on Windows.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.6/NeverIdle-Setup-1.2.6.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.2.5
+
+### New
+
+- Added a Windows executable for local source launches so the app has its own name in Task Manager.
+
+### Changes
+
+- Moved the Remote dashboard directly under the header.
+- Made account rows and controls more compact on wider screens.
+
+### Fixes
+
+- Fixed layout issues on the Remote page.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.5/NeverIdle-Setup-1.2.5.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.2.4
+
+### New
+
+- Select multiple accounts in Remote to launch, toggle, or close them together.
+- Adjust FPS caps, window positioning, launch timing, and Discord alerts from Remote.
+- Use **Grant Control** to give a previously restricted device access to controls.
+
+### Changes
+
+- Newly paired devices get control access by default. Existing view-only devices keep their permissions.
+- Sign-in, cookie entry, and account removal confirmation stay on your PC.
+
+### Fixes
+
+- Remote commands now check device permissions again before running, so a removed device can’t use a queued command.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.4/NeverIdle-Setup-1.2.4.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.2.3
+
+### New
+
+- Discord disconnect alerts now include the Roblox error code when one is available.
+
+### Changes
+
+- Removed the activity log from the desktop and Remote dashboards.
+- With **Roblox Updated** enabled, new versions are checked every 5 seconds instead of every 10 minutes.
+- The **Kill** button now shows how many selected instances you’re about to close.
+
+### Fixes
+
+- Fixed overlapping Remote status requests.
+- Roblox update alerts no longer depend on the version backup check.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.3/NeverIdle-Setup-1.2.3.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.2.2
+
+### New
+
+- Use **Positioning → Save** to remember window sizes, positions, and stacking order. Click **Deploy** to restore the layout.
+- Added **Roblox Updated** to Discord alerts so you can get a ping when a new Roblox build comes out.
+
+### Changes
+
+- Choose **Saved** or **Maximized** for each account.
+- Adjusted the Remote dashboard so account columns use the available width.
+
+### Fixes
+
+- Saved positions are applied again after Roblox finishes resizing a window.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.2/NeverIdle-Setup-1.2.2.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.2.1
+
+### New
+
+No new features in this release.
+
+### Changes
+
+- Remote now stores browser pairing keys in IndexedDB.
+- Saved Remote credentials on your PC now use Windows encryption.
+
+### Fixes
+
+- Tightened checks on the Remote server connection.
+- Fixed a browser sign-in issue that could connect to the wrong local browser process.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.1/NeverIdle-Setup-1.2.1.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.2.0
+
+### New
+
+- Pair your phone or another computer with **Remote** to check on your games and control accounts from anywhere.
+- Open **Information** for account statistics and a live performance monitor.
+- Added Discord status and webhook alerts for disconnects, crashes, freezes, and rejoins.
+- Set an FPS cap for each account. The window you’re using still runs at full speed.
+
+### Changes
+
+- **Remote** replaces **Phone View**.
+- Moved the controls into a side panel and updated the logo.
+- Choose **Public Server** or **Private Server** when setting up a game.
+- Choose whether closing the window sends the app to the tray or exits it.
+- Removed log export and the **Bubbly Look** option.
+
+### Fixes
+
+No separate fixes listed.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.0/NeverIdle-Setup-1.2.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.1.1
+
+### New
+
+No new features in this release.
+
+### Changes
+
+- Moved usernames to the front of each row and the **Online** dots to the right.
+- Removed the header row and put the server type next to the game name.
+- Updated the phone view to match the desktop layout.
+
+### Fixes
+
+No separate fixes listed.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.1.1/NeverIdle-Setup-1.1.1.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.1.0
+
+### New
+
+- Choose **Newest** or **Previous** in **Settings → Roblox Version** to use the same build for all accounts.
+
+### Changes
+
+- Updated the logo and switched to a darker layout with blue selection highlights.
+- Cleaned up the account list and activity log.
+
+### Fixes
+
+- Fixed a warning about Roblox’s launch record appearing before the app had tried to open the game.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.1.0/NeverIdle-Setup-1.1.0.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.0.5
+
+### New
+
+- The **PID** column now shows the process ID for each open Roblox window even when auto-rejoin is off.
+
+### Changes
+
+- Removed the remaining cleanup steps for the old FPS cap.
+
+### Fixes
+
+No separate fixes listed.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.0.5/NeverIdle-Setup-1.0.5.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.0.4
+
+### New
+
+No new features in this release.
+
+### Changes
+
+- **Launch Gap** now measures the time from the start of one launch to the start of the next. The minimum is 3 seconds.
+- Removed the FPS cap.
+- The activity log clears when you quit or start the app. Removed the **Keep Logs** option.
+
+### Fixes
+
+- Fixed old activity entries carrying over after a crash or Windows shutdown.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.0.4/NeverIdle-Setup-1.0.4.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.0.3
+
+### New
+
+- Saved Roblox cookies now use Windows encryption tied to your Windows account and PC.
+- Use **New Link** in **Phone View** to replace a shared link. The old link stops working immediately.
+
+### Changes
+
+- Existing cookies are encrypted automatically when you open the app.
+- Phone access and permission to control accounts are now separate settings.
+
+### Fixes
+
+- Fixed issues with phone access and added a clearer message when a link is missing its key.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.0.3/NeverIdle-Setup-1.0.3.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.0.2
+
+### New
+
+No new features in this release.
+
+### Changes
+
+- Updated the wording of startup messages, account controls, and session stats.
+
+### Fixes
+
+- Fixed inconsistent capitalization in messages and tooltips.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.0.2/NeverIdle-Setup-1.0.2.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.0.1
+
+### New
+
+No new features in this release.
+
+### Changes
+
+- Local games now get their status updates before accounts that need an online check.
+
+### Fixes
+
+- Fixed accounts still showing as in-game after you closed them with **Kill**.
+- Status dots no longer blink off when Roblox’s status service is unavailable.
+- Fixed leftover Roblox tray processes piling up after repeated launches.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.0.1/NeverIdle-Setup-1.0.1.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
+## v1.0.0
+
+### New
+
+- Run multiple Roblox accounts at once and pick a public game or private server for each one.
+- Click **Start** to rejoin after a crash, freeze, kick, disconnect, or server shutdown.
+- Use **Launch Selected** to open specific accounts without turning on auto-rejoin.
+- Set up accounts and startup options with the first-run wizard.
+- Turn on **Phone View** to check on your games and control accounts from your phone.
+
+### Changes
+
+This was the first public release.
+
+### Fixes
+
+No separate fixes listed.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.0.0/NeverIdle-Setup-1.0.0.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
