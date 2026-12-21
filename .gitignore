@@ -1,3 +1,6 @@
+# Local agent instructions
+/AGENTS.md
+
 # Your accounts, cookies and phone-view key live here. NEVER commit it:
 # a .ROBLOSECURITY cookie is as good as the account's password.
 config.json
