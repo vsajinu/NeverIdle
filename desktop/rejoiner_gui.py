@@ -666,49 +666,36 @@ def log_level(text):
 
 
 class ActivityLog:
-    """This session's activity: one JSON-lines file per day while the app runs.
-    Emptied when the app quits and again when it opens, so old events never show."""
+    """What NeverIdle did, one JSON line per event: this session's file and the one before,
+    so there is something to read after a crash or a bad night."""
 
-    MAX = 2000  # kept in memory / shown at most
+    MAX_BYTES = 5 * 1024 * 1024  # then the file rolls over early
 
     def __init__(self):
-        self.entries = []
-        self.next_id = 1
-        self.cleared = 0  # bumped by clear(), so the Remote page knows to start over
-        # Every launch starts with an empty log. The app also clears it when you quit, but
-        # this catches a crash, Task Manager or a Windows shutdown that skipped that.
-        self.clear()
-        self.cleared = 0
-
-    def add(self, level, name, text):
-        e = {"id": self.next_id, "t": time.time(), "lv": level, "n": name or "", "m": text}
-        self.next_id += 1
-        self.entries.append(e)
-        try:
-            ACTIVITY_DIR.mkdir(parents=True, exist_ok=True)
-            with open(ACTIVITY_DIR / (time.strftime("%Y-%m-%d") + ".jsonl"), "a", encoding="utf-8") as f:
-                f.write(json.dumps({k: e[k] for k in ("t", "lv", "n", "m")}) + "\n")
-        except OSError:
-            pass
-        return e
-
-    def clear(self):
-        """Forget every event: in memory and the saved day files."""
-        self.entries = []
-        self.cleared += 1
+        self.path = ACTIVITY_DIR / "session.jsonl"
         if ACTIVITY_DIR.exists():
-            for f in ACTIVITY_DIR.glob("*.jsonl"):
+            for old in ACTIVITY_DIR.glob("????-??-??.jsonl"):  # left by versions before 1.2.10
                 try:
-                    f.unlink()
+                    old.unlink()
                 except OSError:
                     pass
+        self.roll()
 
-    def trimmed(self):
-        """True (and trimmed) when there are too many entries in memory."""
-        if len(self.entries) > self.MAX + 200:
-            self.entries = self.entries[-self.MAX:]
-            return True
-        return False
+    def roll(self):
+        try:
+            os.replace(self.path, self.path.with_name("previous.jsonl"))
+        except OSError:
+            pass  # nothing logged yet
+
+    def add(self, level, name, text):
+        try:
+            ACTIVITY_DIR.mkdir(parents=True, exist_ok=True)
+            if self.path.exists() and self.path.stat().st_size > self.MAX_BYTES:
+                self.roll()
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"t": time.time(), "lv": level, "n": name or "", "m": text}) + "\n")
+        except OSError:
+            pass
 
 
 def apply_theme(root):
@@ -4486,6 +4473,7 @@ class App(tk.Tk):
 
         self.web = None
         self.activity = ActivityLog()
+        self.last_problem = None  # (time, level, account, text) shown in the footer
         self.build_ui()
         self.refresh_tree()
         self.set_running(False)
@@ -4582,6 +4570,10 @@ class App(tk.Tk):
         logo = {"image": self.discord_img} if self.discord_img else {"text": "Discord"}
         ttk.Button(foot, style="Icon.TButton", command=self.open_discord, cursor="hand2",
                    **logo).pack(side="right", padx=(0, px(6)))
+        # packed last, so a long message is cut off instead of pushing the buttons out
+        self.notice = tk.Label(foot, bg=BG, font=(FONT, 9), anchor="w")
+        self.notice.pack(side="left", fill="x", expand=True, padx=px(14))
+        self.notice.bind("<Button-1>", self.dismiss_problem)
         self.foot = foot  # the "update available" button goes here when there is one
         self.pulse_on = False
 
@@ -5048,11 +5040,28 @@ class App(tk.Tk):
         with self.lock:
             self.cfg["hide_usernames"] = self.hide_names.get()
         self.persist()  # redraws the list
+        self.show_problem()
 
     def write_log(self, text, name=None, level=None):
         level = level if level in LOG_LEVELS else log_level(text)
         self.activity.add(level, name, text)
-        self.activity.trimmed()
+        if level in ("error", "warning"):
+            self.last_problem = (time.strftime("%H:%M"), level, name, text)
+            self.show_problem()
+
+    def show_problem(self):
+        """The latest warning or error, in the footer until it's clicked away."""
+        if not self.last_problem:
+            self.notice.configure(text="", cursor="")
+            return
+        at, level, name, text = self.last_problem
+        who = f"{self.shown_name(name)}: " if name else ""
+        self.notice.configure(text=f"{at}  {who}{' '.join(str(text).split())}", cursor="hand2",
+                              fg=PINK if level == "error" else YELLOW)
+
+    def dismiss_problem(self, _event=None):
+        self.last_problem = None
+        self.show_problem()
 
     def game_label(self, a):
         if not a.get("place_id"):
@@ -6341,7 +6350,7 @@ class App(tk.Tk):
             if a and pid and psutil.pid_exists(pid):
                 targets.append((a, pid))
         if not targets:
-            self.write_log("None of the selected accounts have a Roblox window open.")
+            self.write_log("None of the selected accounts have a Roblox window open.", level="warning")
             return
         names = ", ".join(self.shown_name(a["name"]) for a, _ in targets)
         msg = f"Close the Roblox window of {len(targets)} account(s)?\n\n{names}"
@@ -6555,7 +6564,7 @@ class App(tk.Tk):
         self.write_log(f"NeverIdle {tag} is out (you have {APP_VERSION}). Click Update in the bottom "
                        "right to download it.", level="info")
         ttk.Button(self.foot, text=f"Update to v{tag}", style="Accent.TButton", cursor="hand2",
-                   command=lambda: self.confirm_update(tag, release)).pack(side="right", padx=(0, px(8)))
+                   command=lambda: self.confirm_update(tag, release)).pack(side="right", padx=(0, px(8)), before=self.notice)
 
     def confirm_update(self, tag, release):
         message = f"Install NeverIdle v{tag}?"
@@ -7078,10 +7087,6 @@ class App(tk.Tk):
                 pass
         try:
             self.tray.remove_now()
-        except Exception:
-            pass
-        try:
-            self.activity.clear()  # the next launch starts with an empty log
         except Exception:
             pass
         try:

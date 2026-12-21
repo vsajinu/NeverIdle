@@ -10,6 +10,8 @@ No new features in this release.
 
 - Auto-rejoin tries again after a minute when a build check can't finish, such as during a short network outage. It still waits for you when the builds don't match.
 - **Launch Selected** skips an account that fails the build check and launches the rest, then lists what it skipped.
+- The latest warning or error now shows at the bottom of the window. Click it to dismiss it.
+- The activity log now keeps your current and previous sessions, so you can check what happened after a crash or restart.
 
 ### Fixes
 

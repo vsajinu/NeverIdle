@@ -20,6 +20,8 @@ PC can read it. Older configs are encrypted automatically the first time 1.0.3 o
 - **Moving to a new PC or Windows user?** The encrypted cookies won't open there. Log those accounts in again (your original file is kept as `config.undecryptable.json`).
 - **Don't press "Log Out"** in a browser window this app opened. That signs the account out everywhere, including in this app.
 
+**Something went wrong?** The latest warning or error is shown at the bottom of the window. Everything NeverIdle did since it opened is in **`%LOCALAPPDATA%\NeverIdle\activity\session.jsonl`**, and the time before that in `previous.jsonl`. These files contain your Roblox usernames.
+
 The app only talks to Roblox's own websites. Cookies are never sent anywhere else, and Remote never shows them.
 
 ## Features
