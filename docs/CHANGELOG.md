@@ -12,6 +12,7 @@ No new features in this release.
 - **Launch Selected** skips an account that fails the build check and launches the rest, then lists what it skipped.
 - The latest warning or error now shows at the bottom of the window. Click it to dismiss it.
 - The activity log now keeps your current and previous sessions, so you can check what happened after a crash or restart.
+- Remote pairing codes are now much harder to guess from what the server sees. If you run your own Remote server, update it first.
 
 ### Fixes
 

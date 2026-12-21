@@ -230,7 +230,8 @@ async def handle_ws(request):
         elif found[0] not in rooms or rooms[found[0]].pc is None:
             error = "The PC went offline. Try again."
         if error:
-            await send(ws, json.dumps({"sys": "pair", "ok": False, "error": error}))
+            await send(ws, json.dumps({"sys": "pair", "ok": False, "error": error,
+                                       "unknown": error.startswith("That code")}))
             await ws.close()
             return ws
         name = found[0]
@@ -244,7 +245,7 @@ async def handle_ws(request):
         if role == "pc":
             await pc_session(ws, name, room)
         else:
-            if len(room.phones) >= MAX_PHONES:  # the PC, or phones already waiting for it
+            if len(room.phones) >= MAX_PHONES:
                 await ws.close(code=1013, message=b"too many phones")
                 return ws
             room.phones[cid] = ws
@@ -619,6 +620,15 @@ async function hkdf(secret, salt, info, n) {
 }
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const cleanCode = s => s.toUpperCase().split('').filter(c => ALPHA.includes(c)).join('').slice(0, 8);
+// The code is short, so what the server sees is made slow to guess it from. The desktop app
+// does the same in pairing_secret().
+async function pairSecret(code) {
+  const k = await crypto.subtle.importKey('raw', te.encode(code), 'PBKDF2', false, ['deriveBits']);
+  const slow = new Uint8Array(await crypto.subtle.deriveBits(
+    {name: 'PBKDF2', hash: 'SHA-256', salt: te.encode('neveridle-pair-v2'), iterations: 600000}, k, 256));
+  const hex = async label => Array.from(await sha(cat(te.encode(label), slow)), b => b.toString(16).padStart(2, '0')).join('');
+  return {lookup: await hex('lookup|'), label: 'neveridle-pair-v2|' + await hex('key|')};
+}
 const wsBase = 'wss://' + location.host + '/ws?';
 const db = await new Promise((resolve, reject) => {
   const req = indexedDB.open('NeverIdle', 1);
@@ -719,8 +729,8 @@ function showPair(msg, err) {
 $('pgo').onclick = () => startPair();
 
 let pairWs = null;
-async function startPair() {
-  const code = codeVal();
+async function startPair(oldDesktop = '') {  // the code again, for desktop apps before 1.2.10
+  const code = oldDesktop || codeVal();
   if (code.length !== 8) return;
   if (!window.isSecureContext || !crypto.subtle) { pstat('This page has to be opened over https.', true); return; }
   const usePcName = windows && !$('pname').value.trim();
@@ -730,7 +740,8 @@ async function startPair() {
   const kp = await crypto.subtle.generateKey({name: 'ECDH', namedCurve: 'P-256'}, false, ['deriveBits']);
   const myPub = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
   const myNonce = crypto.getRandomValues(new Uint8Array(16));
-  const lookup = Array.from(await sha(te.encode(code)), b => b.toString(16).padStart(2, '0')).join('');
+  const {lookup, label} = !oldDesktop ? await pairSecret(code) : {label: 'neveridle-pair|' + code,
+    lookup: Array.from(await sha(te.encode(code)), b => b.toString(16).padStart(2, '0')).join('')};
   const sock = pairWs = new WebSocket(wsBase + 'pair=' + lookup);
   let pc = null, over = false;
   const fail = msg => { if (over) return; over = true; pstat(esc(msg), true); updateGo(); try { sock.close(); } catch (e) {} };
@@ -739,7 +750,8 @@ async function startPair() {
     if (typeof e.data !== 'string' || e.data === 'pong' || over) return;
     if (e.data[0] === '{') {
       let m; try { m = JSON.parse(e.data); } catch (x) { return; }
-      if (m.sys === 'pair' && !m.ok) fail(m.error || "That code didn't work.");
+      if (m.sys === 'pair' && m.unknown && !oldDesktop) { over = true; sock.close(); startPair(code); }
+      else if (m.sys === 'pair' && !m.ok) fail(m.error || "That code didn't work.");
       else if (m.sys === 'pair') { pstat('Connected. Making a secure link…');
                                    sendP({t: 'hello', name, usePcName, commit: b64e(await sha(cat(myPub, myNonce)))}); }
       else if (m.sys === 'pc' && !m.online) fail('The PC went offline. Try again.');
@@ -753,7 +765,7 @@ async function startPair() {
         const pcPub = b64d(m.pub);
         const pcKey = await crypto.subtle.importKey('raw', pcPub, {name: 'ECDH', namedCurve: 'P-256'}, false, []);
         const shared = new Uint8Array(await crypto.subtle.deriveBits({name: 'ECDH', public: pcKey}, kp.privateKey, 256));
-        const salt = await sha(cat(te.encode('neveridle-pair|' + code), myPub, pcPub, myNonce, b64d(m.nonce)));
+        const salt = await sha(cat(te.encode(label), myPub, pcPub, myNonce, b64d(m.nonce)));
         pc.key = await hkdf(shared, salt, 'neveridle device key', 32);
         const proofKey = await crypto.subtle.importKey('raw', pc.key, {name:'HMAC', hash:'SHA-256'}, false, ['sign']);
         const proof = await crypto.subtle.sign('HMAC', proofKey, te.encode('neveridle pair client'));

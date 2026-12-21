@@ -34,12 +34,17 @@ when Render supplies RENDER=true and RENDER_EXTERNAL_HOSTNAME. Only /healthz acc
 The browser migrates old pairings to non-extractable AES keys in IndexedDB.
 Allow site storage. Clearing it requires pairing again. Revoke lost devices on the PC.
 Scripts served by this origin can still use the keys, so deploy only trusted code.
+The same goes for pairing: the code protects against someone reading the relay's traffic, not
+against a server that serves a changed page.
 
 ## How pairing works
 
 1. Settings → Remote → **Pair Device** on the PC opens an 8-character code for 120 s
    (and a QR code for `https://<server>/#pair=CODE`; the part after `#` never reaches the server).
-2. The page and PC send a SHA-256 lookup digest to the relay. The first connection consumes the code.
+2. The page and PC send a lookup digest to the relay, made from the code with 600,000 rounds of
+   PBKDF2 so the code can't quickly be guessed from it. The first connection consumes the code.
+   Desktop versions before 1.2.10 used plain SHA-256: the page tries that second. Version 1.2.10
+   and later can't pair through an older `relay.py`, so update the server first if you run your own.
 3. The browser and PC derive a device key from ECDH P-256, both nonces and the one-time code.
 4. Both sides verify an HMAC before completing pairing. The PC pairs the device with **Control**.
    Older desktop versions still ask you to compare the numbers and approve.

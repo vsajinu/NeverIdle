@@ -2684,12 +2684,20 @@ class WebView:
         return not opts
 
     # ------------------------------------------------------------ pairing
+    @staticmethod
+    def pairing_secret(code):
+        """(what the relay sees, what goes into the key). The code is short, so both are made
+        slow to guess it from. The Remote page does the same in pairSecret()."""
+        slow = hashlib.pbkdf2_hmac("sha256", code.encode(), b"neveridle-pair-v2", 600_000)
+        return (hashlib.sha256(b"lookup|" + slow).hexdigest().upper(),
+                "neveridle-pair-v2|" + hashlib.sha256(b"key|" + slow).hexdigest())
+
     def open_pairing(self):
         """A new 8-character code, valid 120 s. Returns it. Sent to the relay now, or as
         soon as the connection is up."""
         code = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
-        lookup = hashlib.sha256(code.encode()).hexdigest().upper()
-        self.pairing = {"code": code, "lookup": lookup, "until": time.time() + PAIR_SECONDS,
+        lookup, label = self.pairing_secret(code)
+        self.pairing = {"code": code, "label": label, "lookup": lookup, "until": time.time() + PAIR_SECONDS,
                         "cid": None, "stage": "open"}
         self.send({"pair_open": lookup})
         return code
@@ -2729,7 +2737,7 @@ class WebView:
                     raise ValueError("commitment doesn't match")
                 peer = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), phone_pub)
                 shared = p["priv"].exchange(ec.ECDH(), peer)
-                salt = hashlib.sha256(f"neveridle-pair|{p['code']}".encode() + phone_pub + p["pub"]
+                salt = hashlib.sha256(p["label"].encode() + phone_pub + p["pub"]
                                       + phone_nonce + p["nonce"]).digest()
 
                 key = HKDF(hashes.SHA256(), 32, salt, b"neveridle device key").derive(shared)

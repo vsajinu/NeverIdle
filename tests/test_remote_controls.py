@@ -8,6 +8,12 @@ from desktop import rejoiner_gui as app
 
 
 class RemoteControlTests(unittest.TestCase):
+    def test_pairing_secret_matches_the_page(self):
+        # computed by the page's own pairSecret() with WebCrypto
+        self.assertEqual(app.WebView.pairing_secret("ABCD2345"), (
+            "8F0A31093C6402CA4FFE4C426ADF353B0F4861CED30F9954D0F4781546C44932",
+            "neveridle-pair-v2|af2d4a78ad326d1e11984403e0ee0b2a538a5a7cd85bef3c4c0689a32383fe8d"))
+
     def setUp(self):
         self.pc = Mock()
         self.pc.lock = threading.Lock()
