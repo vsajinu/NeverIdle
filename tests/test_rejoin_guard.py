@@ -8,6 +8,8 @@ from desktop import rejoiner_gui as app
 
 
 class RejoinGuardTests(unittest.TestCase):
+    real_get_user = staticmethod(app.get_user)
+
     def setUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(app, "LOG_DIR", root))
@@ -145,3 +147,12 @@ class RejoinGuardTests(unittest.TestCase):
             with self.assertRaises(app.UnsafeRejoin) as caught:
                 app.protect_other_games(uid, self.settings, self.pids)
             self.assertNotIsInstance(caught.exception, app.CheckFailed)
+
+    def test_refused_login_is_told_apart_from_a_network_error(self):
+        with patch.object(app.requests.Session, "get") as get:
+            get.return_value.status_code = 401
+            with patch.object(app, "get_user", self.real_get_user):
+                self.engine.account_uid(self.acc, self.engine.st("b"))
+                get.side_effect = OSError
+                self.engine.account_uid(self.acc, self.engine.st("c"))
+        self.assertEqual((self.engine.st("b")["expired"], self.engine.st("c")["expired"]), (True, False))

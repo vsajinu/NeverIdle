@@ -3513,7 +3513,8 @@ class Engine(threading.Thread):
         self.log(f"{why} Retrying in {CHECK_RETRY_SEC}s.", acc["name"], "error")
         if not st.get("errored"):  # one alert, not one a minute
             st["errored"] = True
-            self.app.post("alert", "failed", acc["name"], f"{why} Retrying.")
+            # error details can hold file paths: they stay in the log on this PC
+            self.app.post("alert", "failed", acc["name"], "Check Failed")
 
     def check_account(self, acc, urgent=False):
         st = self.st(acc["id"])
