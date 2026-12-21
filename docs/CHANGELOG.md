@@ -13,6 +13,7 @@ No new features in this release.
 - The latest warning or error now shows at the bottom of the window. Click it to dismiss it.
 - The activity log now keeps your current and previous sessions, so you can check what happened after a crash or restart.
 - Remote pairing codes are now much harder to guess from what the server sees. If you run your own Remote server, update it first.
+- Remote stops asking your PC for updates while its tab is hidden, which saves data and battery.
 
 ### Fixes
 

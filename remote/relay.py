@@ -1076,6 +1076,7 @@ $('discord').onclick = () => {
 
 let ticking = false, fastDots = false, nextFull = 0, refreshPending = false;
 async function tick(quick = false) {
+  if (document.hidden) return;  // nobody is looking: it catches up when the tab is shown again
   if (ticking) {
     if (!quick) refreshPending = true;
     return;
@@ -1084,7 +1085,7 @@ async function tick(quick = false) {
   try {
     if (!pcOnline) return;
     if (quick && fastDots && performance.now() < nextFull) {
-      if (document.hidden || !$('v-home').classList.contains('on')) return;
+      if (!$('v-home').classList.contains('on')) return;
       const reply = await api('dots', {});
       if (reply?.status !== 200) { fastDots = false; return; }
       const dots = reply.body.dots;
@@ -1098,7 +1099,7 @@ async function tick(quick = false) {
       }
       return;
     }
-    const monitor = !document.hidden && $('v-monitor').classList.contains('on');
+    const monitor = $('v-monitor').classList.contains('on');
     nextFull = performance.now() + 2000;
     const r = await api('state', {monitor});
     if (!r || r.status !== 200) throw new Error('bad response');
