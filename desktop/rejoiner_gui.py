@@ -4995,6 +4995,8 @@ class App(tk.Tk):
             if getattr(self, "_player_error", None) != ev[1]:
                 self._player_error = ev[1]
                 self.after(0, lambda: messagebox.showerror("Roblox Version", ev[1], parent=self))
+        elif ev[0] == "launch_skipped":
+            self.after(0, lambda: self.launch_skipped(ev[1]))
         elif ev[0] == "web_cmd":
             self.after(0, lambda: self.web_command(*ev[1:]))
         elif ev[0] == "players_closed":
@@ -6455,6 +6457,14 @@ class App(tk.Tk):
 
         def worker():
             batch = Engine(self)
+            skipped = []
+            try:
+                launch_all(batch, skipped)
+            finally:
+                if skipped and not stop.is_set():
+                    self.post("launch_skipped", skipped)
+
+        def launch_all(batch, skipped):
             for n, acc in enumerate(accs):
                 if stop.is_set():
                     return
@@ -6467,6 +6477,9 @@ class App(tk.Tk):
                 except PlayerError as exc:
                     if not stop.is_set():
                         self.post("client_change", acc["name"], str(exc))
+                    if isinstance(exc, UnsafeRejoin) and not isinstance(exc, InstallerConflict):
+                        skipped.append((acc["name"], str(exc)))  # nothing was launched: do the others
+                        continue
                     self.post("player_error", str(exc))
                     return
                 except Exception as e:
@@ -6476,6 +6489,11 @@ class App(tk.Tk):
 
         self.oneshot = threading.Thread(target=worker, daemon=True)
         self.oneshot.start()
+
+    def launch_skipped(self, skipped):
+        messagebox.showwarning(
+            "Roblox Version", f"Skipped {len(skipped)} account(s) to protect your open games:\n\n"
+            + "\n\n".join(f"{self.shown_name(name)}: {why}" for name, why in skipped), parent=self)
 
     # ------------------------------------------------------- product features
     def open_wizard(self):

@@ -9,6 +9,7 @@ No new features in this release.
 ### Changes
 
 - Auto-rejoin tries again after a minute when a build check can't finish, such as during a short network outage. It still waits for you when the builds don't match.
+- **Launch Selected** skips an account that fails the build check and launches the rest, then lists what it skipped.
 
 ### Fixes
 
