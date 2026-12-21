@@ -4836,7 +4836,13 @@ class App(tk.Tk):
         except Exception:
             pass
 
+    def report_callback_exception(self, exc, val, tb):
+        """Tk prints these to a console the installed app doesn't have."""
+        self.event_failed(("a click or timer",), val)
+
     def handle_event(self, ev):
+        """Never open a dialog from here: it would hold up every later event until someone
+        at the PC answers it. Use after(0, ...), which runs outside the event loop."""
         if ev[0] == "status":
             _, acc_id, text, pid = ev
             if not self.engine:
@@ -4865,7 +4871,6 @@ class App(tk.Tk):
                 self.persist()
         elif ev[0] == "browser_login":
             _, acc_id, got = ev
-            # opens a dialog: run it outside this loop so events keep flowing
             self.after(0, lambda a=acc_id, g=got: self.finish_browser_login(a, g))
         elif ev[0] == "stat":
             _, kind, acc_id, pid = ev
@@ -4884,15 +4889,15 @@ class App(tk.Tk):
             self.quit_app()
         elif ev[0] == "update_failed":
             self.update_win.destroy()
-            messagebox.showerror("NeverIdle update", ev[1], parent=self)
+            self.after(0, lambda: messagebox.showerror("NeverIdle update", ev[1], parent=self))
         elif ev[0] == "player_error":
             if getattr(self, "_player_error", None) != ev[1]:
                 self._player_error = ev[1]
-                messagebox.showerror("Roblox Version", ev[1], parent=self)
+                self.after(0, lambda: messagebox.showerror("Roblox Version", ev[1], parent=self))
         elif ev[0] == "web_cmd":
-            self.web_command(*ev[1:])
+            self.after(0, lambda: self.web_command(*ev[1:]))
         elif ev[0] == "players_closed":
-            self.players_closed(ev[1], ev[2])
+            self.after(0, lambda: self.players_closed(ev[1], ev[2]))
         elif ev[0] == "alert":
             self.discord_alert(*ev[1:])
         elif ev[0] == "client_change":
@@ -5889,7 +5894,11 @@ class App(tk.Tk):
         if not dlg.result:
             return
         with self.lock:
-            self.find(sel[0]).update(dlg.result)
+            current = self.find(sel[0])
+            if current:  # it can be removed while the dialog is open
+                current.update(dlg.result)
+        if not current:
+            return
         self.persist()
         self.watcher.wake.set()
         if self.engine and (acc["place_id"], acc["link_code"]) != (dlg.result["place_id"], dlg.result["link_code"]):
@@ -6161,7 +6170,7 @@ class App(tk.Tk):
         elif not self.engine:
             self.bar.configure(text="Idle")
 
-    def launch_ready(self):
+    def launch_ready(self, remote=False):
         if self.closing_players:
             return False
         if grab_singleton_mutex():
@@ -6169,12 +6178,15 @@ class App(tk.Tk):
                 self.bar.configure(text="Idle")
             return True
         self.bar.configure(text="Multi-instance unavailable. Close Roblox before launching.")
+        if remote:  # nobody may be at the PC to answer a pop-up
+            self.write_log("Couldn't launch: multi-instance mode is unavailable. Close Roblox first.", level="error")
+            return False
         messagebox.showwarning(APP_TITLE, "Multi-instance mode is unavailable. Starting now could "
                                "replace an open Roblox window.\n\nClose Roblox, or use Select All "
                                "and Kill All Instances. Then press Start again.", parent=self)
         return False
 
-    def start(self):
+    def start(self, remote=False):
         if not any(a["enabled"] for a in self.snapshot_accounts()):
             messagebox.showinfo(APP_TITLE, "Add at least one enabled account first.", parent=self)
             return
@@ -6182,7 +6194,7 @@ class App(tk.Tk):
             messagebox.showinfo(APP_TITLE, "Still rejoining the selected accounts - press start "
                                            "again once that's done.", parent=self)
             return
-        if not self.launch_ready():
+        if not self.launch_ready(remote=remote):
             return
         self._player_error = None
         self.engine = Engine(self)
@@ -6319,8 +6331,8 @@ class App(tk.Tk):
         if sel:
             self.rejoin_ids(sel)
 
-    def rejoin_ids(self, sel):
-        if not self.launch_ready():
+    def rejoin_ids(self, sel, remote=False):
+        if not self.launch_ready(remote=remote):
             return
         self._player_error = None
         if self.engine:  # auto-rejoin is on: let it do it, so it keeps watching them
@@ -6489,7 +6501,7 @@ class App(tk.Tk):
                 self.lift()
                 self.edit(ids)
             elif cmd == "launch_selected":
-                self.rejoin_ids(ids)
+                self.rejoin_ids(ids, remote=True)
             elif cmd == "toggle_selected":
                 self.toggle_ids(ids)
             elif cmd == "kill_selected":
@@ -6542,7 +6554,7 @@ class App(tk.Tk):
                 self.write_log(f"{who}: can't start yet - still launching the last batch.", level="warning")
                 return
             self.write_log(f"Start pressed on {who}.")
-            self.start()
+            self.start(remote=True)
         elif cmd == "stop":
             if self.engine:
                 self.write_log(f"Stop pressed on {who}.")
@@ -6551,7 +6563,7 @@ class App(tk.Tk):
             ids = [x["id"] for x in self.snapshot_accounts() if x["enabled"]]
             if ids:
                 self.write_log(f"Rejoin all pressed on {who}.")
-                self.rejoin_ids(ids)
+                self.rejoin_ids(ids, remote=True)
         elif cmd == "close_all":
             self.write_log(f"Close all pressed on {who}.", level="warning")
             self.close_all_now()
@@ -6562,7 +6574,7 @@ class App(tk.Tk):
                 self.write_log(f"{who}: it's disabled - turn it on first.", name, "warning")
                 return
             self.write_log(f"Rejoin requested from {who}.", name)
-            self.rejoin_ids([acc_id])
+            self.rejoin_ids([acc_id], remote=True)
         elif cmd == "toggle":
             self.write_log(("Disabled" if a["enabled"] else "Enabled") + f" from {who}.", name)
             self.toggle_ids([acc_id])

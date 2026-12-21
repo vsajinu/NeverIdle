@@ -23,7 +23,7 @@ class InstanceTests(unittest.TestCase):
     def test_blocked_start_and_selected_launch(self):
         ui = Mock(engine=None, oneshot=None, closing_players=False)
         ui.snapshot_accounts.return_value = [{"enabled": True}]
-        ui.launch_ready.side_effect = lambda: app.App.launch_ready(ui)
+        ui.launch_ready.side_effect = lambda remote=False: app.App.launch_ready(ui, remote)
         with patch.object(app, "grab_singleton_mutex", return_value=False), \
                 patch.object(app.messagebox, "showwarning"), patch.object(app, "Engine") as engine:
             app.App.start(ui)

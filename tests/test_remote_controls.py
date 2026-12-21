@@ -45,7 +45,7 @@ class RemoteControlTests(unittest.TestCase):
         self.assertEqual(self.web.handle(req, self.dev)[0], 200)
         args = self.pc.post.call_args.args[1:]
         app.App.web_command(self.pc, *args)
-        self.pc.rejoin_ids.assert_called_once_with(["a", "b"])
+        self.pc.rejoin_ids.assert_called_once_with(["a", "b"], remote=True)
         self.pc.cfg["web"]["devices"].clear()
         app.App.web_command(self.pc, *args)
         self.pc.rejoin_ids.assert_called_once()
