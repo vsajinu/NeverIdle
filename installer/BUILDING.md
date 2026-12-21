@@ -1,13 +1,13 @@
 # Building NeverIdle
 
-The app's source is at the top of this repo (`rejoiner_gui.py`, plus `remote/` for the Remote server).
+The desktop app lives in `desktop/` and the Remote server lives in `remote/`.
 This folder (`installer/`) builds it into `NeverIdle.exe` and the installer, and publishes releases.
 
 ## Run from source
 
 ```powershell
-python -m pip install -r requirements.txt
-python rejoiner_gui.py
+python -m pip install -r desktop/requirements.txt
+python desktop/rejoiner_gui.py
 ```
 
 ## Ship an update (one command)
@@ -20,7 +20,7 @@ powershell -ExecutionPolicy Bypass -File installer\release.ps1 -Version 1.0.1 -M
 
 It does everything, in order:
 
-1. Sets `APP_VERSION` in `rejoiner_gui.py` to the new version (and the README's top preview heading).
+1. Sets `APP_VERSION` in `desktop/rejoiner_gui.py` to the new version (and the README's top preview heading).
 2. Builds `NeverIdle.exe` and the installer, zipped as `installer\output\NeverIdle-Setup-1.0.1.zip`.
 3. Commits all changes with your message, tags it `v1.0.1` and pushes to `vsajinu/NeverIdle`.
 4. Publishes release `v1.0.1` with a single installer ZIP for downloads and in-app updates.

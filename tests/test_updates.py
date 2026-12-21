@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-import rejoiner_gui as app
+from desktop import rejoiner_gui as app
 
 
 class InstallerTests(unittest.TestCase):
@@ -69,5 +69,5 @@ class UpdateTests(unittest.TestCase):
                 {"clientVersionUpload": "new", "version": "2"}, ValueError()]
             app.App.watch_roblox_updates(ui)
         self.assertEqual(get.call_count, 2)
-        self.assertEqual(ui.post.call_args_list, [call("roblox_version", "1"), call("roblox_version", "2")])
+        self.assertEqual(ui.post.call_args_list, [call("roblox_version", "1", "old"), call("roblox_version", "2", "new")])
         self.assertEqual(ui.watcher.stop_evt.wait.call_args_list, [call(5)] * 4)

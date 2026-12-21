@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
-import rejoiner_gui as app
+from desktop import rejoiner_gui as app
 from remote import relay
 
 

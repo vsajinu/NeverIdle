@@ -10,7 +10,7 @@ It can't read them and stores nothing.
 2. On [render.com](https://render.com): **New → Blueprint**, connect GitHub, pick this repo, **Apply**.
    `render.yaml` (repo root) sets everything up: Python, `remote/` folder, free plan, health check.
 3. Render gives the site an address, normally `https://neveridle-remote.onrender.com`.
-   If yours is different, put it in `REMOTE_RELAY` in `rejoiner_gui.py`.
+   If yours is different, put it in `REMOTE_RELAY` in `desktop/rejoiner_gui.py`.
 
 The Render Blueprint uses `remote/` as the service root and enables automatic
 deploys for changes in that folder. To verify a rollout, compare the live commit

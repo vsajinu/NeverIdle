@@ -2,4 +2,4 @@
 Set sh = CreateObject("WScript.Shell")
 Set fs = CreateObject("Scripting.FileSystemObject")
 sh.CurrentDirectory = fs.GetParentFolderName(WScript.ScriptFullName)
-sh.Run "pythonw rejoiner_gui.py --ensure-packages", 0, False
+sh.Run "pythonw desktop\rejoiner_gui.py --ensure-packages", 0, False

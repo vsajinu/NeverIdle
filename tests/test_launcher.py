@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import rejoiner_gui as app
+from desktop import rejoiner_gui as app
 
 
 class LauncherTests(unittest.TestCase):

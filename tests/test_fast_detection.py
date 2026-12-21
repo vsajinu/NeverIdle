@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-import rejoiner_gui as app
+from desktop import rejoiner_gui as app
 
 
 class FastDetectionTests(unittest.TestCase):
@@ -27,13 +27,28 @@ class FastDetectionTests(unittest.TestCase):
         self.w = app.PresenceWatcher(self.ui)
         self.addCleanup(app.KILL_WAKE.remove, self.w.wake)
         self.w.uids["dummy"] = 42
-        for name, result in [("game_windows", [(1234, 101)]), ("is_alive", True),
+        for name, result in [("game_windows", [(1234, 101)]), ("roblox_pids", {101}), ("is_alive", True),
                              ("find_log_for_pid", self.path), ("kill", None)]:
             mock = patch.object(app, name, return_value=result)
             setattr(self, name, mock.start())
             self.addCleanup(mock.stop)
         self.w.scan()
         self.ui.post.reset_mock()
+
+    def test_channel_ping_identifies_account_and_return_to_production(self):
+        for channel in ("ztestthreadconvertpc", "production"):
+            path = self.path.with_name(f"0.751.0.7511602_{channel}.log")
+            path.write_text(f"[FLog::ClientRunInfo] The channel is {channel}\n"
+                            "userid:42\nsetStage: (stage:UGCGame)\n")
+            self.find_log_for_pid.return_value = path
+            self.w.windows.clear()
+            self.w.scan()
+            self.w.scan()
+        changes = [c.args for c in self.ui.post.call_args_list if c.args[0] == "client_change"]
+        self.assertEqual(len(changes), 2)
+        self.assertEqual(changes[0][1], "Player")
+        self.assertIn("ztestthreadconvertpc", changes[0][2])
+        self.assertIn("to production", changes[1][2])
 
     def test_join_before_first_user_id_on_initial_scan(self):
         self.w.windows.clear()

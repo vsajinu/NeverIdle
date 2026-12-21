@@ -14,8 +14,8 @@ param(
 )
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
-$root = (Resolve-Path "..").Path   # the repo: app source at the top, this kit in installer\
-$py = "$root\rejoiner_gui.py"
+$root = (Resolve-Path "..").Path
+$py = "$root\desktop\rejoiner_gui.py"
 
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must look like 1.2.3" }
 $tag = "v$Version"

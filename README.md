@@ -5,6 +5,8 @@
 
 ## Download
 
+[Release notes](docs/CHANGELOG.md) · [Build from source](installer/BUILDING.md)
+
 Open the [latest release](https://github.com/vsajinu/NeverIdle/releases/latest) and download the **NeverIdle-Setup** ZIP under **Assets**. Right-click the ZIP, choose **Extract All**, then run the installer in the extracted folder.
 
 ## Your accounts are stored on your PC
@@ -30,7 +32,11 @@ In **Settings → Roblox Version**, choose how NeverIdle starts Roblox for all a
 
 The choice applies to new launches and rejoins. Existing games stay open. Roblox may require a newer client. Remote can switch to a player you've already chosen on the PC.
 
-NeverIdle waits for active Roblox installers before launching. **Current** spaces launches at least eight seconds apart to catch delayed background updates. If Roblox reports that another installer is running, NeverIdle checks for an existing window for that account before retrying once with a fresh ticket. Auto-rejoin keeps its normal retry schedule if the conflict persists.
+NeverIdle waits for active Roblox installers before launching. **Current** spaces launches at least eight seconds apart to catch delayed background updates.
+
+When other players are open, NeverIdle checks the account's last recorded game build against the running players. If the builds differ or the check fails, it pauses that account. Use **Launch Selected** to recheck it. If an account has no game history, launch it alone first.
+
+NeverIdle retries an installer conflict once only when no other players were open. If it detects a forced update or the loss of all previously open players during a multi-instance launch, it stops the launch queue and auto-rejoin. Roblox can still close windows if an unexpected update has already started.
 
 | Feature | Description |
 |:---|:---:|
@@ -50,13 +56,19 @@ NeverIdle waits for active Roblox installers before launching. **Current** space
 | Tray Cleanup | Closes Roblox's leftover background tray processes, but never the one Roblox still needs |
 | Information | **Statistics**: session uptime, playtime today, successful and failed rejoins, connection uptime, longest session and average recovery time, overall and per account (kept for 30 days). **Monitor**: live CPU, memory, GPU and disk use of every Roblox window |
 | Remote | Watch and control NeverIdle from your phone or another computer, from anywhere, through [neveridle-remote.onrender.com](https://neveridle-remote.onrender.com). Pair a device with a one-time code or QR code; everything is end-to-end encrypted. New devices get Control automatically. Remove a device in Settings to revoke access |
-| Discord | Shows what you're running on your Discord profile (game, how many accounts, how long) with a **Get NeverIdle** button, and can post alerts to a channel through a webhook (disconnects, crashes, freezes, failed rejoins) with an optional ping |
+| Discord | Shows what you're running on your Discord profile (game, how many accounts, how long) with a **Get NeverIdle** button, and can post alerts to a channel through a webhook (disconnects, crashes, freezes, failed rejoins, Roblox updates, and client changes) with an optional ping |
 | Start With Windows | Opens NeverIdle when you sign in, and can start rejoining on its own, so it runs unattended after a restart |
 | Close Settings | Choose whether the close button minimizes NeverIdle to the tray or exits it |
 | Setup Wizard | Walks you through adding accounts and picking startup options on first launch |
 | In-app Updates | Click **Update**, then **Install now** to download and verify the installer. NeverIdle restarts and leaves Roblox windows open. |
 
-## Preview (Version 1.2.8)
+## Discord client alerts
+
+**Roblox Updated** checks the production version and build ID every five seconds when enabled. **Client Changes** watches local Roblox Player logs and files while NeverIdle is open, even with auto-rejoin off. It reports non-production channels, client switches, forced and background updates, installer activity, launch protection, and changes to player executables or DLLs. File changes alone cannot identify who made them.
+
+**Client Changes** starts with your existing **Roblox Updated** preference. Set a Discord user ID or `&` followed by a role ID for pings. NeverIdle groups nearby events, suppresses identical reports for 90 seconds, and uses the hidden account label when **Hide Username/PID** is on.
+
+## Preview (Version 1.2.9)
 
 ![NeverIdle showing eight accounts, six online, with usernames and process IDs hidden](docs/neveridle-1.2.5.png)
 

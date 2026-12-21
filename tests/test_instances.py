@@ -2,7 +2,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-import rejoiner_gui as app
+from desktop import rejoiner_gui as app
 
 
 class InstanceTests(unittest.TestCase):

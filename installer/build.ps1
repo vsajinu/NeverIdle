@@ -9,7 +9,7 @@ param([switch]$LocalApp, [string]$PythonExe = "python",
       [ValidatePattern('^[a-f0-9]{32}$')][string]$BuildId = [guid]::NewGuid().ToString("N"))
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
-$src = (Resolve-Path "..").Path  # repo root: rejoiner_gui.py, logo.ico, requirements.txt
+$src = (Resolve-Path "..\desktop").Path
 
 # version comes from the app itself (APP_VERSION = "x.y.z")
 $m = Select-String -Path "$src\rejoiner_gui.py" -Pattern '^APP_VERSION = "([\d.]+)"' | Select-Object -First 1
@@ -43,6 +43,7 @@ if ($LASTEXITCODE) { throw "pip failed" }
 
 # one folder (not one file): starts faster and antivirus flags it far less often
 & $PythonExe -m PyInstaller --noconfirm --clean --windowed --name NeverIdle `
+    --paths "$src" `
     --icon "$src\logo.ico" `
     --add-data "$src\logo.ico;." --add-data "$src\logo-icon.png;." `
     --version-file "$build\version_info.txt" `

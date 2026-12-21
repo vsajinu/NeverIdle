@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
-import rejoiner_gui as app
+from desktop import rejoiner_gui as app
 
 
 class PositioningTests(unittest.TestCase):

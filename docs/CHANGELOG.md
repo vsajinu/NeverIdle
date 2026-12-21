@@ -1,5 +1,35 @@
 # NeverIdle update log
 
+## NeverIdle v1.2.9
+
+### New
+
+- NeverIdle checks an account’s last recorded Roblox build before launching it alongside other players. If the builds differ or the check fails, it pauses that account to protect open games.
+- Added **Client Changes (Ping)** to Discord alerts for experimental channels, player switches, and forced or background updates.
+- **Client Changes** also reports installer activity, failed installations, and changes to Roblox Player executables and DLLs.
+- Discord can now notify you when NeverIdle blocks a launch or stops auto-rejoin to protect other instances.
+
+### Changes
+
+- **Roblox Updated** now detects production build changes even when the version number stays the same.
+- Roblox update alerts now support Discord role pings.
+- **Client Changes** groups related alerts and suppresses identical reports for 90 seconds.
+- Updated spacing and capitalization in Discord settings.
+- Moved **Monitor** to the left of **Statistics**.
+- Grouped desktop files, documentation, and tests into dedicated folders in the repository.
+
+### Fixes
+
+- Stopped automatic retries for accounts paused by the build check. Use **Launch Selected** to recheck an account.
+- Prevented installer conflict retries when other Roblox players are open.
+- NeverIdle stops the launch queue and auto-rejoin if it detects a forced update or the loss of all previously open players during a multi-instance launch.
+- Added a follow-up check for delayed shutdowns after a new window appears.
+- Fixed **Launch Selected** missing alerts when Roblox redirects a launch to a different player.
+
+The installer has no Authenticode signature yet. Windows SmartScreen may warn.
+
+**Windows 10 1809 or later, or Windows 11, x64** — Download `NeverIdle-Setup-1.2.9.zip`, extract it, and run `NeverIdle-Setup-1.2.9.exe`. If Windows SmartScreen warns on first run, click **More info → Run anyway** only if you trust the download.
+
 ## NeverIdle v1.2.8
 
 ### New
