@@ -232,6 +232,7 @@ def log_marks(text, patterns):
             if m.start() > dc:
                 dc, dc_text = m.start(), m.group(0).strip()
     return join, dc, home, dc_text
+CHECK_RETRY_SEC = 60  # wait after a check that couldn't finish
 HUNG_CHECKS_BEFORE_REJOIN = 2  # frozen this many checks in a row -> rejoin
 
 # ======================================================================== theme
@@ -3295,6 +3296,10 @@ class Engine(threading.Thread):
             if not self.stop_evt.is_set():
                 self.app.post("client_change", None, str(exc))
             self.app.post("player_error", str(exc))
+        except Exception as exc:
+            why = f"Auto-rejoin stopped unexpectedly ({type(exc).__name__}: {exc}). Press Start to turn it on again."
+            self.app.post("client_change", None, why)
+            self.app.post("player_error", why)
 
     def run_accounts(self):
         self.log("Auto-rejoin started.", level="info")
@@ -3411,17 +3416,30 @@ class Engine(threading.Thread):
                 self.status(acc_id, "Closed (disabled)", pid=None)
 
     def check(self, acc, urgent=False):
-        self.check_recent_launch()
+        """One account's check. A problem with this account never stops the others: only a
+        PlayerError (nothing can launch safely) ends auto-rejoin."""
         st = self.st(acc["id"])
-        if st.get("paused_for_update") and not st["force"]:
-            return
-        st["paused_for_update"] = False
         try:
+            self.check_recent_launch()
+            if st.get("paused_for_update") and not st["force"]:
+                return
+            st["paused_for_update"] = False
             self.check_account(acc, urgent)
-        except UnsafeRejoin as exc:
+            st["errored"] = False
+        except PlayerError as exc:
+            if not isinstance(exc, UnsafeRejoin):
+                raise
             st["paused_for_update"] = True
             self.status(acc["id"], "Paused - Roblox update risk")
             self.app.post("client_change", acc["name"], str(exc))
+        except Exception as exc:
+            st["next_try"] = time.time() + CHECK_RETRY_SEC
+            self.status(acc["id"], f"Check failed - retrying in {CHECK_RETRY_SEC}s")
+            self.log(f"Couldn't check this account ({type(exc).__name__}: {exc}). "
+                     f"Retrying in {CHECK_RETRY_SEC}s.", acc["name"], "error")
+            if not st.get("errored"):  # one alert, not one a minute
+                st["errored"] = True
+                self.app.post("alert", "failed", acc["name"], f"Check failed ({type(exc).__name__}). Retrying.")
 
     def check_account(self, acc, urgent=False):
         st = self.st(acc["id"])

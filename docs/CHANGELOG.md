@@ -15,6 +15,7 @@ No other changes in this release.
 - Fixed accounts staying selected when you click below the last row, elsewhere outside the list, or switch to another app.
 - Fixed statuses, Remote and Discord alerts freezing until a restart after a single error, such as a briefly locked settings file.
 - Fixed Remote commands and alerts waiting behind a pop-up that nobody at the PC had answered.
+- Fixed one account's unexpected error silently turning off auto-rejoin for every account. NeverIdle now retries that account and tells you.
 
 The installer is unsigned, so Windows SmartScreen may show a warning.
 
