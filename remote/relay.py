@@ -16,6 +16,7 @@ It must be served over https (phones need it): Render does that for you, see REA
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -69,10 +70,24 @@ def room_of(token):
     return hashlib.sha256(token.encode()).hexdigest()[:32]
 
 
+def verified_ip(request):
+    """The caller's address where it can't be made up, or None. Render sits behind Cloudflare,
+    which sets this header itself. IPv6 callers own a whole /64, so that counts as one."""
+    if not ON_RENDER:
+        return None
+    try:
+        ip = ipaddress.ip_address(request.headers.get("CF-Connecting-IP", "").strip())
+    except ValueError:
+        return None
+    if ip.version == 6:
+        return str(ip.ipv4_mapped or ipaddress.ip_network((ip, 64), strict=False))
+    return str(ip)
+
+
 def client_ip(request):
-    # Render (and most hosts) put the real address first in X-Forwarded-For
+    # Elsewhere this is only as good as the proxy: the caller can write X-Forwarded-For itself
     fwd = request.headers.get("X-Forwarded-For", "")
-    return fwd.split(",")[0].strip() or request.remote or "?"
+    return verified_ip(request) or fwd.split(",")[0].strip() or request.remote or "?"
 
 
 def allow_pair_try(ip):

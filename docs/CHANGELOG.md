@@ -22,6 +22,7 @@ No new features in this release.
 - Fixed NeverIdle not opening when Windows can no longer unlock your saved logins, such as after moving to another PC. It now backs up your settings, resets only what can't be unlocked, and tells you what to add again.
 - Fixed an expired login showing as a Roblox update risk. It now says the cookie expired.
 - Fixed a rare case where NeverIdle could close another program that Windows had given a closed Roblox window's process ID.
+- Fixed a way around Remote's limit on pairing attempts.
 
 The installer is unsigned, so Windows SmartScreen may show a warning.
 
