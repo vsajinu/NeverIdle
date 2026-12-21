@@ -30,6 +30,9 @@ _LOCAL = Path(os.environ.get("LOCALAPPDATA", str(HERE)))
 DATA_DIR = _LOCAL / "NeverIdle"               # accounts, stats, logs, browser profiles
 
 
+BUILT_EXE = Path("dist", "NeverIdle", "NeverIdle.exe")  # inside a cached build's folder
+
+
 def local_executable(build_if_missing=True):
     """Reuse a completed build or build beside it, never over a running executable."""
     build = HERE.parent / "installer" / "build.ps1"
@@ -40,10 +43,9 @@ def local_executable(build_if_missing=True):
         fingerprint.update(hashlib.sha256(path.read_bytes()).digest())
     prefix = fingerprint.hexdigest()[:16]
     cache = DATA_DIR / "builds"
-    target = Path("dist", "NeverIdle", "NeverIdle.exe")
     for folder in cache.glob(prefix + "*"):
-        if (folder / "ready").is_file() and (folder / target).is_file():
-            return folder / target
+        if (folder / "ready").is_file() and (folder / BUILT_EXE).is_file():
+            return folder / BUILT_EXE
 
     if not build_if_missing:
         return None
@@ -56,10 +58,31 @@ def local_executable(build_if_missing=True):
                         "-File", str(build), "-LocalApp", "-PythonExe", str(python),
                         "-BuildId", folder.name], stdout=log, stderr=subprocess.STDOUT,
                        cwd=HERE, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
-    if not (folder / target).is_file():
-        raise FileNotFoundError(folder / target)
+    if not (folder / BUILT_EXE).is_file():
+        raise FileNotFoundError(folder / BUILT_EXE)
     (folder / "ready").touch()
-    return folder / target
+    return folder / BUILT_EXE
+
+
+def remove_old_builds(keep=2):
+    """Each source change makes a new cached build. Keep the newest few. Windows won't delete
+    a program that's running, so the exe goes first and its folder only if that worked."""
+    import shutil
+    ready, rest = [], []
+    for folder in (DATA_DIR / "builds").iterdir():
+        if not re.fullmatch(r"[a-f0-9]{32}", folder.name):
+            continue
+        if (folder / "ready").is_file() and (folder / BUILT_EXE).is_file():
+            ready.append(folder)
+        elif time.time() - folder.stat().st_mtime > 86400:  # failed, not still being built
+            rest.append(folder)
+    ready.sort(key=lambda f: (f / "ready").stat().st_mtime, reverse=True)
+    for folder in ready[keep:] + rest:
+        try:
+            (folder / BUILT_EXE).unlink(missing_ok=True)
+            shutil.rmtree(folder)
+        except OSError:
+            pass
 
 
 def launch_local_app():
@@ -79,6 +102,7 @@ def prepare_local_app():
     """Package a changed checkout for the next launch, off the UI thread."""
     try:
         local_executable()
+        remove_old_builds()
     except (OSError, subprocess.CalledProcessError):
         pass  # This session is already running from source.
 
