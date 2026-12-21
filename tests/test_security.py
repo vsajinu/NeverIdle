@@ -25,10 +25,37 @@ class SecurityTests(unittest.TestCase):
                 self.assertEqual(web["devices"][0]["key"], "legacy-key")
                 self.assertNotIn("legacy-", path.read_text())
                 self.assertEqual(app.load_config()["web"], web)
-                path.write_text('{"web":{"token":"dpapi:invalid"}}')
-                with self.assertRaises(ValueError):
+
+    def test_unreadable_logins_are_backed_up_and_reset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            original = {"accounts": [{"id": "a", "name": "Lost", "cookie": "dpapi:invalid"},
+                                     {"id": "b", "name": "Kept", "cookie": "plain-cookie"}],
+                        "web": {"enabled": True, "token": "dpapi:invalid", "relay": "https://example.org",
+                                "devices": [{"id": "d", "key": "plain-key"}]},
+                        "discord": {"webhook": "dpapi:invalid", "mention": "1"}}
+            path.write_text(json.dumps(original))
+            with patch.object(app, "CONFIG_PATH", path):
+                cfg = app.load_config()
+                names, parts, backup = cfg.pop("locked")
+                self.assertEqual((names, len(parts)), (["Lost"], 2))
+                self.assertEqual([a["name"] for a in cfg["accounts"]], ["Kept"])
+                self.assertEqual((cfg["web"]["enabled"], cfg["web"]["devices"], cfg["web"]["relay"]),
+                                 (False, [], "https://example.org"))
+                self.assertEqual((cfg["discord"]["webhook"], cfg["discord"]["mention"]), ("", "1"))
+                saved = json.loads(backup.read_text())
+                self.assertEqual(saved["accounts"][0]["cookie"], "dpapi:invalid")
+                self.assertEqual(saved["web"]["token"], "dpapi:invalid")
+                self.assertEqual(app.decrypt_cookie(saved["accounts"][1]["cookie"]), "plain-cookie")
+                self.assertNotIn("plain-", backup.read_text() + path.read_text())
+                self.assertEqual(app.load_config(), cfg)  # the reset is saved: no second warning
+                path.write_text(json.dumps(original))
+                self.assertNotEqual(app.load_config()["locked"][2], backup)
+                path.write_text(json.dumps(original))
+                with patch.object(app, "back_up_locked_config", side_effect=PermissionError), \
+                        self.assertRaises(PermissionError):
                     app.load_config()
-                self.assertIn("dpapi:invalid", path.read_text())
+                self.assertEqual(json.loads(path.read_text()), original)
 
     def test_relay_origin(self):
         self.assertEqual(app.relay_origin("https://example.org:443/"), "https://example.org:443")

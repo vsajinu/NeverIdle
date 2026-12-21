@@ -16,6 +16,7 @@ No other changes in this release.
 - Fixed statuses, Remote and Discord alerts freezing until a restart after a single error, such as a briefly locked settings file.
 - Fixed Remote commands and alerts waiting behind a pop-up that nobody at the PC had answered.
 - Fixed one account's unexpected error silently turning off auto-rejoin for every account. NeverIdle now retries that account and tells you.
+- Fixed NeverIdle not opening when Windows can no longer unlock your saved logins, such as after moving to another PC. It now backs up your settings, resets only what can't be unlocked, and tells you what to add again.
 
 The installer is unsigned, so Windows SmartScreen may show a warning.
 

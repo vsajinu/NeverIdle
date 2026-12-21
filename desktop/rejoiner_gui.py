@@ -920,14 +920,36 @@ def fix_settings(settings):
     return settings
 
 
+def protected(stored):
+    """A credential as it goes to disk: encrypted, unless it already is."""
+    return stored if not stored or stored.startswith(DPAPI_PREFIX) else encrypt_cookie(stored)
+
+
+def back_up_locked_config(cfg):
+    """Keep a config.json whose logins this Windows user can't decrypt, before anything is
+    dropped from it. Returns the backup's path; an error here must stop the load."""
+    keep = {**cfg, "accounts": [{**a, "cookie": protected((a.get("cookie") or "").strip())}
+                                for a in cfg.get("accounts", [])]}
+    if isinstance(cfg.get("web"), dict):
+        keep["web"] = transform_remote(remote_cfg(cfg["web"]), protected)
+    path = CONFIG_PATH.with_name("config.undecryptable.json")
+    if path.exists():
+        path = CONFIG_PATH.with_name(f"config.undecryptable-{time.strftime('%Y%m%d-%H%M%S')}.json")
+    path.write_text(json.dumps(keep, indent=2), encoding="utf-8")
+    return path
+
+
 def load_config():
+    """The settings, with logins decrypted. Windows can lose the key to them (another PC or
+    user, a reset password): those parts are backed up and reset, never a refusal to open."""
     cfg = {}
     if CONFIG_PATH.exists():
         cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     top_place = cfg.get("place_id")
     top_code = cfg.get("private_server_link_code") or ""
     accounts = []
-    plain_found = locked = False
+    plain_found = False
+    locked, locked_parts = [], []  # accounts and features that couldn't be decrypted
     for a in cfg.get("accounts", []):
         stored = (a.get("cookie") or "").strip()
         if not stored or stored.startswith("PASTE"):
@@ -935,7 +957,7 @@ def load_config():
         try:
             cookie = decrypt_cookie(stored).strip()
         except (OSError, ValueError):
-            locked = True  # encrypted by another Windows user / PC: can't be used here
+            locked.append(a.get("name") or "account")
             continue
         plain_found = plain_found or not stored.startswith(DPAPI_PREFIX)
         accounts.append({
@@ -955,12 +977,16 @@ def load_config():
     migrate = any(v and not v.startswith(DPAPI_PREFIX) for v in credentials)
     try:
         web = transform_remote(web, decrypt_cookie)
-    except (OSError, ValueError) as exc:
-        raise ValueError("Cannot unlock Remote credentials. Use the original Windows account or restore config.json.") from exc
-    if locked:  # keep the original before a save drops those accounts
-        backup = CONFIG_PATH.with_name("config.undecryptable.json")
-        if not backup.exists():
-            backup.write_text(json.dumps({**cfg, "web": transform_remote(web, encrypt_cookie)}), encoding="utf-8")
+    except (OSError, ValueError):
+        locked_parts.append("Remote (pair your devices again)")
+        web = remote_cfg({"relay": web["relay"]} if web.get("relay") else {})
+    discord = discord_cfg(cfg.get("discord", {}))
+    try:
+        decrypt_cookie(discord["webhook"])
+    except (OSError, ValueError):
+        locked_parts.append("Discord webhook")
+        discord["webhook"] = ""
+    backup = back_up_locked_config(cfg) if locked or locked_parts else None
     result = {
         "settings": fix_settings({**DEFAULT_SETTINGS, **cfg.get("settings", {})}),
         # always keep the built-in patterns; anything extra in config.json is added on top
@@ -978,10 +1004,12 @@ def load_config():
         # devices = paired phones, each with its own key and role (view / control).
         "web": web,
         # Discord: status on the profile and webhook alerts (webhook kept DPAPI-encrypted)
-        "discord": discord_cfg(cfg.get("discord", {})),
+        "discord": discord,
     }
-    if plain_found or migrate or (web["enabled"] and not stored_web.get("token")):
+    if backup or plain_found or migrate or (web["enabled"] and not stored_web.get("token")):
         save_config(result)  # encrypt cookies left in plain text by older versions
+    if backup:  # only for the warning at startup, never saved
+        result["locked"] = (locked, locked_parts, backup)
     return result
 
 
@@ -4377,6 +4405,7 @@ class App(tk.Tk):
         except Exception as e:
             messagebox.showerror("config.json", f"Couldn't read config.json:\n{e}")
             sys.exit(1)
+        locked = self.cfg.pop("locked", None)
         if APP_ICON.exists():
             try:
                 self.iconbitmap(default=str(APP_ICON))  # every window gets the app logo
@@ -4457,8 +4486,19 @@ class App(tk.Tk):
                 self.after(300, self.open_wizard)
         if self.cfg["settings"].get("auto_start") and any(a["enabled"] for a in self.cfg["accounts"]):
             self.auto_start_timer = self.after(2500, self.auto_start)
+        if locked:
+            self.after(600, lambda: self.warn_locked(*locked))
         self.after(4000, self.check_for_update)
         self.after(3000, self.update_presence)  # Discord status (does nothing while off)
+
+    def warn_locked(self, names, parts, backup):
+        names = [self.shown_name(n) for n in names] + parts
+        self.write_log(f"Windows couldn't unlock {len(names)} saved login(s). Add them again.", level="error")
+        messagebox.showwarning(
+            APP_TITLE, "Windows couldn't unlock these saved logins, so they were removed:\n\n"
+            + "\n".join(f"• {n}" for n in names)
+            + "\n\nThis can happen after moving to another PC or resetting your Windows password. "
+            f"Add them again.\n\nYour old settings were kept in:\n{backup}", parent=self)
 
     # ---------------------------------------------------------------- layout
     def build_ui(self):
