@@ -45,7 +45,9 @@ def pairing_lookup(value):
 
 
 
-MAX_ROOMS = 5000
+MAX_ROOMS = 5000            # PCs connected at once
+MAX_WAITING = 1000          # phones waiting for a PC that isn't connected
+MAX_PER_IP = 64             # connections from one address, where the address is certain
 MAX_PHONES = 16             # phones open at once in one room
 MAX_FROM_PHONE = 16 * 1024  # a phone only sends small requests
 MAX_FROM_PC = 4 * 1024 * 1024
@@ -63,6 +65,7 @@ class Room:
 
 rooms = {}
 codes = {}  # pairing code -> (room name, expires)
+sockets = {}  # address -> open connections
 tries = {}  # address -> (attempts, window start)
 
 
@@ -88,6 +91,16 @@ def client_ip(request):
     # Elsewhere this is only as good as the proxy: the caller can write X-Forwarded-For itself
     fwd = request.headers.get("X-Forwarded-For", "")
     return verified_ip(request) or fwd.split(",")[0].strip() or request.remote or "?"
+
+
+def full(role, name):
+    """Phones waiting for an offline PC have their own limit, so they can't keep PCs out."""
+    room = rooms.get(name)
+    if role == "pc":
+        return not (room and room.pc) and sum(1 for r in rooms.values() if r.pc) >= MAX_ROOMS
+    if room and room.pc:
+        return False
+    return sum(len(r.phones) for r in rooms.values() if not r.pc) >= MAX_WAITING
 
 
 def allow_pair_try(ip):
@@ -179,6 +192,21 @@ async def phone_session(ws, room, cid):
 
 
 async def ws_handler(request):
+    ip = verified_ip(request)
+    if ip is None:  # a shared proxy address must not lock everyone out
+        return await handle_ws(request)
+    if sockets.get(ip, 0) >= MAX_PER_IP:
+        return web.Response(status=429, text="too many connections")
+    sockets[ip] = sockets.get(ip, 0) + 1
+    try:
+        return await handle_ws(request)
+    finally:
+        sockets[ip] -= 1
+        if not sockets[ip]:
+            del sockets[ip]
+
+
+async def handle_ws(request):
     role = request.query.get("role", "phone")
     code = pairing_lookup(request.query.get("pair", "").upper())
     name = request.query.get("room", "")
@@ -207,7 +235,7 @@ async def ws_handler(request):
             return ws
         name = found[0]
         close_code(rooms[name])  # one phone per code
-    if name not in rooms and len(rooms) >= MAX_ROOMS:
+    if full(role, name):
         await ws.close(code=1013, message=b"busy")
         return ws
     room = rooms.setdefault(name, Room())
@@ -216,7 +244,7 @@ async def ws_handler(request):
         if role == "pc":
             await pc_session(ws, name, room)
         else:
-            if len(room.phones) >= MAX_PHONES:
+            if len(room.phones) >= MAX_PHONES:  # the PC, or phones already waiting for it
                 await ws.close(code=1013, message=b"too many phones")
                 return ws
             room.phones[cid] = ws

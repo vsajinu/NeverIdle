@@ -56,4 +56,5 @@ controls alert subscriptions. The chart button opens Monitor and Statistics.
 ## Limits
 
 16 phones a room, 20 requests a second a phone, 16 KB a phone message,
-20 pairing tries per address per 10 minutes, 5000 rooms.
+20 pairing tries per address per 10 minutes, 5000 connected PCs, 1000 phones waiting for
+an offline PC. On Render, 64 connections per address.
