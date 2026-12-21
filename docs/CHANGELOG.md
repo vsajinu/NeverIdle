@@ -1,5 +1,23 @@
 # Update log
 
+## v1.2.10 (unreleased)
+
+### New
+
+No new features in this release.
+
+### Changes
+
+No other changes in this release.
+
+### Fixes
+
+- Fixed accounts staying selected when you click below the last row, elsewhere outside the list, or switch to another app.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — Once released, [download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.10/NeverIdle-Setup-1.2.10.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
 ## v1.2.9
 
 ### New

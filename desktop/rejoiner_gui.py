@@ -4545,7 +4545,9 @@ class App(tk.Tk):
         self.list_fill.heading("x", text="")
         self.list_fill.column("x", width=1, minwidth=1, stretch=True)
         self.list_fill.pack(side="left", fill="both", expand=True)
-        self.list_fill.bind("<ButtonPress-1>", lambda e: self.tree.selection_remove(self.tree.selection()))
+        self.bind("<ButtonPress-1>", self.clear_outside_selection, add="+")
+        self.bind("<ButtonRelease-1>", self.clear_after_button, add="+")
+        self.bind("<FocusOut>", self.check_selection_focus, add="+")
         self.list_fill.bind("<MouseWheel>", lambda e: self.tree.yview_scroll(int(-e.delta / 120), "units"))
         self.list_frame = frame
         self.tree.bind("<<TreeviewSelect>>",
@@ -4612,7 +4614,10 @@ class App(tk.Tk):
         buttons = [("Edit", self.edit), ("Remove", self.remove), ("On / Off", self.toggle),
                    ("Select All", self.select_all), ("Browser", self.open_browser)]
         for n, (text, cmd) in enumerate(buttons, start=1):
-            place(ttk.Button(side, text=text, command=cmd), 3 + n // 2, n % 2)
+            button = ttk.Button(side, text=text, command=cmd)
+            if cmd == self.select_all:
+                self.select_all_btn = button
+            place(button, 3 + n // 2, n % 2)
         place(ttk.Button(side, text="Launch Selected", command=self.rejoin_selected), 6, 0, span=2)
         positioning = DarkMenu(self)
         positioning.add_command(label="Save", command=lambda: self.position_windows(save=True))
@@ -4652,19 +4657,56 @@ class App(tk.Tk):
         self.dot_tree.selection_set([r for r in self.tree.selection() if self.dot_tree.exists(r)])
         self.dot_tree.yview_moveto(self.tree.yview()[0])
 
+    def clear_account_selection(self):
+        selected = self.tree.selection()
+        if selected:
+            self.tree.selection_remove(*selected)
+            self.tree.focus("")
+
+    def clear_outside_selection(self, e):
+        # Account rows handle their own clicks. Buttons still need the selection
+        # when their command runs on release.
+        if e.widget not in (self.tree, self.dot_tree) and not isinstance(e.widget, ttk.Button):
+            self.clear_account_selection()
+
+    def clear_after_button(self, e):
+        if isinstance(e.widget, ttk.Button) and e.widget is not self.select_all_btn:
+            self.clear_account_selection()
+
+    def check_selection_focus(self, e):
+        # Focus also moves between controls on ordinary clicks. Wait for it to settle.
+        if self.tree.selection():
+            self.after_idle(self.clear_if_inactive)
+
+    def clear_if_inactive(self):
+        if not self.tk.call("focus", "-displayof", self._w):
+            self.clear_account_selection()
+
+    @staticmethod
+    def account_row_at(tree, y):
+        # Tk can report the last row one pixel below its visible rectangle.
+        row = tree.identify_row(y)
+        if row:
+            box = tree.bbox(row)
+            if box and y >= box[1] + box[3]:
+                return tree.identify_row(y + 1)
+        return row
+
     def dot_click(self, e):
         """Toggle the same account as a click in the main list."""
-        row = self.dot_tree.identify_row(e.y)
+        row = self.account_row_at(self.dot_tree, e.y)
         if row and self.tree.exists(row):
             self.tree.selection_toggle(row)
             self.tree.focus(row)
             self.tree.focus_set()
+        else:
+            self.clear_account_selection()
         return "break"
 
     def edit_clicked_account(self, e):
         # The first click may have just deselected this account.
         self.drag = None
-        row = e.widget.identify_row(e.y)
+        row = self.account_row_at(e.widget, e.y)
         if row and self.tree.exists(row):
             self.tree.selection_add(row)
             self.tree.focus(row)
@@ -4673,7 +4715,13 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------ reordering
     def drag_start(self, e):
-        row = self.tree.identify_row(e.y)
+        row = self.account_row_at(self.tree, e.y)
+        if not row:
+            self.drag = None
+            self.clear_account_selection()
+            if self.tree.identify_region(e.x, e.y) not in ("heading", "separator"):
+                return "break"
+            return
         modifier = e.state & 0x0005  # Shift / Ctrl clicks are for selecting
         if row and not modifier and self.tree.identify_region(e.x, e.y) == "cell":
             self.drag = {"row": row, "moved": False}
@@ -4713,7 +4761,7 @@ class App(tk.Tk):
         if drag and drag["moved"]:
             self.tree.configure(cursor="hand2")
             self.save_order()
-        elif drag and self.tree.identify_row(e.y) == drag["row"]:
+        elif drag and self.account_row_at(self.tree, e.y) == drag["row"]:
             self.tree.selection_toggle(drag["row"])
 
     def move_selected(self, step):
