@@ -442,8 +442,6 @@ class DarkMenu:
         win.focus_force()
 
 
-APP_ID = "NeverIdle.App"  # Windows taskbar identity (groups and pins the app; the installer's
-# shortcuts carry the same id). Changing it makes Windows forget icons it cached for the old one.
 APP_ICON = RES / "logo.ico"        # window, taskbar and pinned icon
 APP_LOGO = RES / "logo-icon.png"   # same logo as an image (setup wizard)
 
@@ -457,6 +455,11 @@ def source_launcher():
     if source and python and (DATA_DIR / "builds").resolve() in Path(sys.executable).resolve().parents:
         return Path(python), Path(source)
     return None
+
+
+# Windows taskbar identity (groups and pins the app). The installer's shortcuts carry NeverIdle.App.
+# Source runs have their own, because Windows caches one icon per id: a bad one sticks to it.
+APP_ID = "NeverIdle.Source" if source_launcher() else "NeverIdle.App"
 
 
 def launch_command(minimized=False):
