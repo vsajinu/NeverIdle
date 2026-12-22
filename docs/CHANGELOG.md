@@ -17,6 +17,7 @@
 
 ### Fixes
 
+- Fixed **Rich Discord Presence** taking a while to show or clear on your profile. It now updates as soon as you click the checkbox.
 - Fixed accounts staying selected when you click below the last row, elsewhere outside the list, or switch to another app.
 - Fixed statuses, Remote and Discord alerts freezing until a restart after a single error, such as a briefly locked settings file.
 - Fixed Remote commands and alerts waiting behind a pop-up that nobody at the PC had answered.

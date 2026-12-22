@@ -4581,7 +4581,7 @@ class App(tk.Tk):
         if locked:
             self.after(600, lambda: self.warn_locked(*locked))
         self.after(4000, self.check_for_update)
-        self.after(3000, self.update_presence)  # Discord status (does nothing while off)
+        self.after(3000, self.presence_tick)  # Discord status (does nothing while off)
 
     def warn_locked(self, names, parts, backup):
         names = [self.shown_name(n) for n in names] + parts
@@ -5485,8 +5485,13 @@ class App(tk.Tk):
             lbl.configure(text="Sent - check your channel. ✓" if ok else f"Didn't send: {why}.",
                           fg=GREEN if ok else PINK)
 
+    def presence_tick(self):
+        """Refresh the Discord status every 15 s."""
+        self.update_presence()
+        self.after(15000, self.presence_tick)
+
     def update_presence(self):
-        """Every 15 s: what the Discord profile shows (nothing when the status is off).
+        """What the Discord profile shows (nothing when the status is off).
         "Rejoining <game>" (or "Rejoining Multiple Games") / "Running N accounts" / time since Start."""
         if self.cfg["discord"]["presence"] and DISCORD_APP_ID:
             if not getattr(self, "discord_rpc", None):
@@ -5510,7 +5515,6 @@ class App(tk.Tk):
             self.discord_rpc.set((details[:128], state, start))
         elif getattr(self, "discord_rpc", None):
             self.discord_rpc.set(None)
-        self.after(15000, self.update_presence)
 
     def refresh_live_names(self, places):
         """Games rename themselves often ("[UPD] ..."): re-read the names of the games being
@@ -5551,17 +5555,19 @@ class App(tk.Tk):
         body.pack(fill="both", expand=True)
         d = self.cfg["discord"]
 
-        def check(parent, label, data, key):
+        def check(parent, label, data, key, after=None):
             value = tk.BooleanVar(value=data[key])
 
             def save_check():
                 with self.lock:
                     data[key] = value.get()
                 self.persist()
+                if after:
+                    after()
 
             return ttk.Checkbutton(parent, text=label, variable=value, command=save_check)
 
-        presence = check(body, "Rich Discord Presence", d, "presence")
+        presence = check(body, "Rich Discord Presence", d, "presence", self.update_presence)
         presence.pack(anchor="w")
         if not DISCORD_APP_ID:
             presence.state(["disabled"])
