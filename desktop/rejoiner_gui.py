@@ -91,7 +91,8 @@ def launch_local_app():
         if not exe:
             return False
         args = [arg for arg in sys.argv[1:] if arg != "--ensure-packages"]
-        subprocess.Popen([str(exe), *args], cwd=HERE)
+        subprocess.Popen([str(exe), *args], cwd=HERE, env=dict(
+            os.environ, NEVERIDLE_SOURCE=str(Path(__file__).resolve()), NEVERIDLE_PYTHON=sys.executable))
         return True
     except (OSError, subprocess.CalledProcessError):
         # Continue into the regular Python entry point if packaging is unavailable.
@@ -447,13 +448,26 @@ APP_ICON = RES / "logo.ico"        # window, taskbar and pinned icon
 APP_LOGO = RES / "logo-icon.png"   # same logo as an image (setup wizard)
 
 
+def source_launcher():
+    """(python, script) when this runs from source, also through a cached build of it, else
+    None. Cached builds get deleted, so nothing in Windows may point at one."""
+    if not FROZEN:
+        return Path(sys.executable), Path(__file__).resolve()
+    source, python = os.environ.get("NEVERIDLE_SOURCE"), os.environ.get("NEVERIDLE_PYTHON")
+    if source and python and (DATA_DIR / "builds").resolve() in Path(sys.executable).resolve().parents:
+        return Path(python), Path(source)
+    return None
+
+
 def launch_command(minimized=False):
-    """The command that starts this app: NeverIdle.exe, or pythonw + this script."""
-    if FROZEN:
-        cmd = f'"{sys.executable}"'
+    """The command that starts this app: NeverIdle.exe, or pythonw + the script."""
+    launcher = source_launcher()
+    if launcher:
+        python, script = launcher
+        pyw = python.with_name("pythonw.exe")
+        cmd = f'"{pyw if pyw.exists() else python}" "{script}"'
     else:
-        pyw = Path(sys.executable).with_name("pythonw.exe")
-        cmd = f'"{pyw if pyw.exists() else sys.executable}" "{Path(__file__).resolve()}"'
+        cmd = f'"{sys.executable}"'
     return cmd + (" --minimized" if minimized else "")
 
 
@@ -632,10 +646,8 @@ def taskbar_identity(win):
 
         put(2, launch_command())                           # RelaunchCommand
         put(4, APP_TITLE)                                  # RelaunchDisplayNameResource
-        if FROZEN:
-            put(3, f"{sys.executable},0")                  # RelaunchIconResource
-        elif APP_ICON.exists():
-            put(3, f"{APP_ICON},0")
+        launcher = source_launcher()                       # RelaunchIconResource
+        put(3, f"{launcher[1].with_name('logo.ico') if launcher else sys.executable},0")
         put(5, APP_ID)                                     # ID (last: it applies the others)
         release(store)
     except Exception:

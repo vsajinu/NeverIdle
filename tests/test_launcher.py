@@ -31,7 +31,15 @@ class LauncherTests(unittest.TestCase):
                 with patch.object(app.subprocess, "Popen") as launch, \
                         patch.object(app.sys, "argv", ["app", "--ensure-packages", "--minimized"]):
                     self.assertTrue(app.launch_local_app())
-                    launch.assert_called_once_with([str(exe), "--minimized"], cwd=app.HERE)
+                    launch.assert_called_once()
+                    self.assertEqual(launch.call_args.args, ([str(exe), "--minimized"],))
+                    env = launch.call_args.kwargs["env"]
+                with patch.object(app, "FROZEN", True), patch.dict(app.os.environ, env):
+                    with patch.object(app.sys, "executable", str(exe)):  # never point at a cached build
+                        self.assertIn(str(Path(app.__file__).resolve()), app.launch_command())
+                        self.assertNotIn("builds", app.launch_command())
+                    with patch.object(app.sys, "executable", "C:/Apps/NeverIdle.exe"):  # installed
+                        self.assertEqual(app.launch_command(True), '"C:/Apps/NeverIdle.exe" --minimized')
 
     def test_pip_only_runs_for_missing_or_changed_pins(self):
         with tempfile.TemporaryDirectory() as root, patch.object(app, "HERE", Path(root)), \
