@@ -70,7 +70,7 @@ NeverIdle retries an installer conflict once only when no other players were ope
 
 **Client Changes** starts with your existing **Roblox Updated** preference. Set a Discord user ID or `&` followed by a role ID for pings. NeverIdle groups nearby events, suppresses identical reports for 90 seconds, and uses the hidden account label when **Hide Username/PID** is on.
 
-## Preview (Version 1.2.9)
+## Preview (Version 1.3.0)
 
 ![NeverIdle showing eight accounts, six online, with usernames and process IDs hidden](docs/neveridle-1.2.5.png)
 

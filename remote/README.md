@@ -43,7 +43,7 @@ against a server that serves a changed page.
    (and a QR code for `https://<server>/#pair=CODE`; the part after `#` never reaches the server).
 2. The page and PC send a lookup digest to the relay, made from the code with 600,000 rounds of
    PBKDF2 so the code can't quickly be guessed from it. The first connection consumes the code.
-   Desktop versions before 1.2.10 used plain SHA-256: the page tries that second. Version 1.2.10
+   Desktop versions before 1.3.0 used plain SHA-256: the page tries that second. Version 1.3.0
    and later can't pair through an older `relay.py`, so update the server first if you run your own.
 3. The browser and PC derive a device key from ECDH P-256, both nonces and the one-time code.
 4. Both sides verify an HMAC before completing pairing. The PC pairs the device with **Control**.

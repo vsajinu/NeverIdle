@@ -731,7 +731,7 @@ function showPair(msg, err) {
 $('pgo').onclick = () => startPair();
 
 let pairWs = null;
-async function startPair(oldDesktop = '') {  // the code again, for desktop apps before 1.2.10
+async function startPair(oldDesktop = '') {  // the code again, for desktop apps before 1.3.0
   const code = oldDesktop || codeVal();
   if (code.length !== 8) return;
   if (!window.isSecureContext || !crypto.subtle) { pstat('This page has to be opened over https.', true); return; }

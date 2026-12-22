@@ -181,7 +181,7 @@ except ImportError:
     sys.exit(1)
 
 APP_TITLE = "NeverIdle"
-APP_VERSION = "1.2.9"
+APP_VERSION = "1.3.0"
 GITHUB_REPO = "vsajinu/NeverIdle"  # releases (the installer) and the update check
 RES = Path(getattr(sys, "_MEIPASS", HERE))  # bundled files (logo) inside the exe build
 OLD_DATA_DIR = _LOCAL / "RobloxAutoRejoiner"  # where versions before 1.0 kept them
@@ -688,7 +688,7 @@ class ActivityLog:
     def __init__(self):
         self.path = ACTIVITY_DIR / "session.jsonl"
         if ACTIVITY_DIR.exists():
-            for old in ACTIVITY_DIR.glob("????-??-??.jsonl"):  # left by versions before 1.2.10
+            for old in ACTIVITY_DIR.glob("????-??-??.jsonl"):  # left by versions before 1.3.0
                 try:
                     old.unlink()
                 except OSError:

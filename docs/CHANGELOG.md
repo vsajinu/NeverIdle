@@ -1,6 +1,6 @@
 # Update log
 
-## v1.2.10 (unreleased)
+## v1.3.0 (unreleased)
 
 ### New
 
@@ -29,7 +29,7 @@ No new features in this release.
 
 The installer is unsigned, so Windows SmartScreen may show a warning.
 
-**Windows 10 version 1809 or later, or Windows 11 (x64)** — Once released, [download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.2.10/NeverIdle-Setup-1.2.10.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — Once released, [download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.3.0/NeverIdle-Setup-1.3.0.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
 
 ## v1.2.9
 
