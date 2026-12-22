@@ -36,7 +36,7 @@ The choice applies to new launches and rejoins. Existing games stay open. Roblox
 
 NeverIdle waits for active Roblox installers before launching. **Current** spaces launches at least eight seconds apart to catch delayed background updates.
 
-When other players are open, NeverIdle checks the account's last recorded game build against the running players. If the builds differ or the check fails, it pauses that account. Use **Launch Selected** to recheck it. If an account has no game history, launch it alone first.
+When other players are open, NeverIdle checks the account's last recorded game build against the running players. If the builds differ or the check fails, it pauses that account. Use **Launch Selected** to recheck it. If an account has no game history, launch it alone first. You can also choose **Launch Anyway** in the warning, but Roblox may update and close your open games.
 
 NeverIdle retries an installer conflict once only when no other players were open. If it detects a forced update or the loss of all previously open players during a multi-instance launch, it stops the launch queue and auto-rejoin. Roblox can still close windows if an unexpected update has already started.
 

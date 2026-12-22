@@ -4,7 +4,7 @@
 
 ### New
 
-No new features in this release.
+- **Launch Anyway** lets you launch accounts that **Launch Selected** skipped. Roblox may update and close your open games if you do.
 
 ### Changes
 

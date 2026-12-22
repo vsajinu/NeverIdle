@@ -43,6 +43,22 @@ class RejoinGuardTests(unittest.TestCase):
         app.get_auth_ticket.assert_not_called()
         app.launch_roblox.assert_not_called()
 
+    def test_launch_anyway_skips_the_build_check_but_still_stops_on_a_forced_update(self):
+        self.engine.launch_anyway = True
+        self.engine.pick_launched = Mock(return_value=6)
+        self.enterContext(patch.object(app, "position_when_ready"))
+        app.quick_launch(self.acc, self.settings, worker=self.engine)
+        app.launch_roblox.assert_called_once()
+        self.engine.last_protected_launch = None
+        app.launch_roblox.side_effect = lambda *a: (
+            time.sleep(0.05),  # Windows stamps new files up to 16 ms early
+            self.path.with_name("2_20261221T175937Z_Player_FGHIJ_last.log").write_text(
+                "Update mode is chosen as FORCE"), (None, ""))[-1]
+        with self.assertRaises(app.PlayerError) as caught:
+            app.quick_launch(self.acc, self.settings, worker=self.engine)
+        self.assertNotIsInstance(caught.exception, app.UnsafeRejoin)
+        self.assertTrue(self.engine.stop_evt.is_set())
+
     def test_auto_rejoin_pauses_only_risky_account_until_manual_request(self):
         self.st.update(pid=6, force=True)
         self.engine.check(self.acc)

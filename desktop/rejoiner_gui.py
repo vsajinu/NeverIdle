@@ -344,7 +344,8 @@ class DarkMessages:
         row.grid(row=1, column=0, columnspan=2, sticky="e", pady=(px(16), 0))
         return win, row, icon, label
 
-    def _show(self, title, message, kind, buttons, parent=None, **_):
+    def _show(self, title, message, kind, buttons, parent=None, default=0, **_):
+        """default: index of the highlighted button, the one Enter presses."""
         parent = parent or tk._default_root
         win, row, _icon, _label = self.layout(parent, title, message, kind)
         result = {"value": buttons[-1][1]}  # closing the window = last button (No / OK)
@@ -354,12 +355,14 @@ class DarkMessages:
             win.destroy()
 
         first = None
-        for label, value in buttons:
+        for button in buttons:
+            label, value = button
             b = ttk.Button(row, text=label, command=lambda v=value: pick(v),
-                           style="Accent.TButton" if first is None else "TButton")
+                           style="Accent.TButton" if button is buttons[default] else "TButton")
             b.pack(side="left", padx=(px(8), 0))
-            first = first or b
-        win.bind("<Return>", lambda e: pick(buttons[0][1]))
+            if button is buttons[default]:
+                first = b
+        win.bind("<Return>", lambda e: pick(buttons[default][1]))
         win.bind("<Escape>", lambda e: pick(buttons[-1][1]))
         win.protocol("WM_DELETE_WINDOW", lambda: pick(buttons[-1][1]))
         self.present(win, parent, first)
@@ -395,6 +398,10 @@ class DarkMessages:
 
     def askyesno(self, title=None, message="", **kw):
         return self._show(title, message, "question", [("Yes", True), ("No", False)], **kw)
+
+    def askanyway(self, title=None, message="", action="Continue Anyway", **kw):
+        """A risky choice: Enter, Escape and closing the window all cancel."""
+        return self._show(title, message, "warning", [(action, True), ("Cancel", False)], default=1, **kw)
 
 
 messagebox = DarkMessages()  # every pop-up in the app uses the dark theme
@@ -3025,6 +3032,7 @@ class Engine(threading.Thread):
         self.state = {}
         self.others = {}  # pid -> log scan state for windows not tied to an account
         self.last_protected_launch = None
+        self.launch_anyway = False  # the user accepted the risk: skip the build check
 
     # -- helpers
     def st(self, acc_id):
@@ -3121,11 +3129,13 @@ class Engine(threading.Thread):
                         st["pid"] = pid
                         return None, "in the existing Roblox window"
                 before = roblox_pids()
-                protect_other_games(st.get("uid"), settings, before)
+                if not self.launch_anyway:
+                    protect_other_games(st.get("uid"), settings, before)
                 ticket = get_auth_ticket(acc["cookie"])
                 ready = roblox_pids()
                 if ready != before:
-                    protect_other_games(st.get("uid"), settings, ready)
+                    if not self.launch_anyway:
+                        protect_other_games(st.get("uid"), settings, ready)
                     before = ready
                 if not installer_running():
                     break
@@ -4114,7 +4124,8 @@ def quick_launch(acc, settings, stop=None, app=None, worker=None):
     st["uid"] = uid
     pids = roblox_pids()
     old = [pid for pid in pids if window_userid(pid) == uid]
-    protect_other_games(uid, settings, pids, old)
+    if not worker.launch_anyway:
+        protect_other_games(uid, settings, pids, old)
     if worker.stop_evt.is_set():
         return
     for pid in old:
@@ -6493,7 +6504,8 @@ class App(tk.Tk):
         if sel:
             self.rejoin_ids(sel)
 
-    def rejoin_ids(self, sel, remote=False):
+    def rejoin_ids(self, sel, remote=False, anyway=False):
+        """anyway: launch even if the build check fails (the user chose to)."""
         if not self.launch_ready(remote=remote):
             return
         self._player_error = None
@@ -6516,6 +6528,7 @@ class App(tk.Tk):
 
         def worker():
             batch = Engine(self)
+            batch.launch_anyway = anyway
             skipped = []
             try:
                 launch_all(batch, skipped)
@@ -6537,7 +6550,7 @@ class App(tk.Tk):
                     if not stop.is_set():
                         self.post("client_change", acc["name"], str(exc))
                     if isinstance(exc, UnsafeRejoin) and not isinstance(exc, InstallerConflict):
-                        skipped.append((acc["name"], str(exc)))  # nothing was launched: do the others
+                        skipped.append((acc["id"], acc["name"], str(exc)))  # nothing was launched: do the others
                         continue
                     self.post("player_error", str(exc))
                     return
@@ -6550,9 +6563,12 @@ class App(tk.Tk):
         self.oneshot.start()
 
     def launch_skipped(self, skipped):
-        messagebox.showwarning(
-            "Roblox Version", f"Skipped {len(skipped)} account(s) to protect your open games:\n\n"
-            + "\n\n".join(f"{self.shown_name(name)}: {why}" for name, why in skipped), parent=self)
+        if messagebox.askanyway(
+                "Roblox Version", f"Skipped {len(skipped)} account(s) to protect your open games:\n\n"
+                + "\n\n".join(f"{self.shown_name(name)}: {why}" for _, name, why in skipped)
+                + "\n\nLaunching anyway could make Roblox update and close your open games.",
+                action="Launch Anyway", parent=self):
+            self.rejoin_ids([acc_id for acc_id, _, _ in skipped], anyway=True)
 
     # ------------------------------------------------------- product features
     def open_wizard(self):
