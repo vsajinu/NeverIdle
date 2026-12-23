@@ -28,7 +28,7 @@ The app only talks to Roblox's own websites. Cookies are never sent anywhere els
 
 In **Settings → Roblox Version**, choose how NeverIdle starts Roblox for all accounts.
 
-- **Current** pins the installed production build when you select it. NeverIdle remembers the build across restarts. Click **Current** again to refresh it. If the production build is missing, update Roblox using **Latest** first.
+- **Current** pins the installed production build when you select it. NeverIdle remembers the build across restarts. Click **Current** again to refresh it. Before each launch, it also switches Roblox back to its normal version if a Roblox test changed it. This resets one Roblox setting in your Windows registry. If the production build is missing, update Roblox using **Latest** first.
 - **Latest** uses the normal Roblox launcher, which can switch builds between launches.
 - **Custom** lets you choose a signed `RobloxPlayerBeta.exe` in its complete version folder alongside `RobloxPlayerBeta.dll` and `content`. Click **Custom** again to change the file.
 
@@ -36,9 +36,9 @@ The choice applies to new launches and rejoins. Existing games stay open. Roblox
 
 NeverIdle waits for active Roblox installers before launching. **Current** spaces launches at least eight seconds apart to catch delayed background updates.
 
-When other players are open, NeverIdle checks the account's last recorded game build against the running players. If the builds differ or the check fails, it pauses that account. Use **Launch Selected** to recheck it. If an account has no game history, launch it alone first. You can also choose **Launch Anyway** in the warning, but Roblox may update and close your open games.
+When other players are open, NeverIdle checks the account's last recorded game build against the running players. If the builds differ or the check fails, it doesn't launch that account yet. Auto-rejoin checks again every minute, or use **Launch Selected** to recheck it. If an account has no game history, launch it alone first. You can also choose **Launch Anyway** in the warning, but Roblox may update and close your open games.
 
-NeverIdle retries an installer conflict once only when no other players were open. If it detects a forced update or the loss of all previously open players during a multi-instance launch, it stops the launch queue and auto-rejoin. Roblox can still close windows if an unexpected update has already started.
+With **Launch Selected**, NeverIdle retries an installer conflict once, and only when no other players were open. If it detects a forced update or the loss of all previously open players, it stops the remaining launches. Auto-rejoin never turns itself off: it keeps retrying, and waits longer between launches if Roblox keeps closing your games. Roblox can still close windows if an unexpected update has already started.
 
 | Feature | Description |
 |:---|:---:|

@@ -41,14 +41,17 @@ class PlayerTests(unittest.TestCase):
         (folder / self.dll.name).touch()
         (folder / "content").mkdir()
         with patch.object(app, "ROBLOX_VERSIONS_DIR", root), \
+                patch.object(app, "reset_roblox_channel", side_effect=["ztest", ""]) as reset, \
                 patch.object(app, "fetch_production_version", return_value=(build, "1")) as fetch, \
                 patch.object(app.subprocess, "Popen") as spawn, \
                 patch.object(app.os, "startfile", create=True) as latest:
             settings = app.fix_settings(dict(self.settings, roblox_version="current",
                                              roblox_current_build=app.pin_current_player()))
             fetch.return_value = ("version-1111111111111111", "2")
-            for uri in ("launch", "rejoin"):
-                self.assertEqual(app.launch_roblox(uri, settings)[0], exe)
+            for uri, switched in (("launch", True), ("rejoin", False)):
+                spawn.side_effect = lambda *a, n=reset.call_count, **k: self.assertEqual(reset.call_count, n + 1)
+                player, note = app.launch_roblox(uri, settings)
+                self.assertEqual((player, "ztest test version" in note), (exe, switched))
                 self.assertEqual(spawn.call_args.args[0], [str(exe), uri])
             fetch.assert_called_once()
             app.verify_player_signature.assert_called_once_with(exe)
@@ -58,6 +61,30 @@ class PlayerTests(unittest.TestCase):
             self.assertEqual(spawn.call_count, 2)
             latest.assert_not_called()
             self.assertEqual(app.custom_player(dict(settings, roblox_version="custom")), self.player)
+
+    def test_channel_reset(self):
+        import winreg
+        key = r"Software\NeverIdleTest"
+        with patch.object(app, "CHANNEL_KEY", key):
+            self.assertEqual(app.reset_roblox_channel(), "")  # no key: nothing to do, none created
+            with self.assertRaises(FileNotFoundError):
+                winreg.OpenKey(winreg.HKEY_CURRENT_USER, key)
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as k:
+                self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, key)
+                self.assertEqual(app.reset_roblox_channel(), "")
+                for before, returned, after in (("ztest", "ztest", ""), ("", "", ""), ("production", "", "production")):
+                    winreg.SetValueEx(k, "www.roblox.com", 0, winreg.REG_SZ, before)
+                    self.assertEqual(app.reset_roblox_channel(), returned)
+                    self.assertEqual(winreg.QueryValueEx(k, "www.roblox.com"), (after, winreg.REG_SZ))
+            with patch.object(winreg, "OpenKey", side_effect=PermissionError), self.assertRaises(app.CheckFailed):
+                app.reset_roblox_channel()
+
+    def test_only_current_resets_the_channel(self):
+        with patch.object(app, "reset_roblox_channel") as reset, patch.object(app.subprocess, "Popen"), \
+                patch.object(app.os, "startfile", create=True):
+            app.launch_roblox("test", self.settings)
+            app.launch_roblox("test", dict(self.settings, roblox_version="newest"))
+            reset.assert_not_called()
 
     def test_current_rejects_invalid_or_unavailable_production(self):
         with patch.object(app, "fetch_production_version", return_value=("../invalid", "1")) as fetch:

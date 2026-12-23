@@ -2317,11 +2317,34 @@ def verified_player(player):
 _last_dispatch = 0.0
 
 
+CHANNEL_KEY = r"Software\ROBLOX Corporation\Environments\RobloxPlayer\Channel"
+
+
+def reset_roblox_channel():
+    """Put this PC's Roblox back on the normal version; returns the test channel it was on, if any.
+    An account Roblox put in a test switches the whole PC to it, so the next player to start would
+    force an update and close open games. Empty means normal."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CHANNEL_KEY, 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
+            channel = str(winreg.QueryValueEx(k, "www.roblox.com")[0])
+            if channel.lower() in ("", "live", "production"):
+                return ""
+            winreg.SetValueEx(k, "www.roblox.com", 0, winreg.REG_SZ, "")
+            return channel
+    except FileNotFoundError:  # never set
+        return ""
+    except OSError as exc:
+        raise CheckFailed("Couldn't switch Roblox back to its normal version before launching.") from exc
+
+
 def launch_roblox(uri, settings, stop=None):
     global _last_dispatch
     player = custom_player(settings)
     if stop is not None and stop.is_set():
         return None, ""
+    channel = reset_roblox_channel() if settings.get("roblox_version") == "current" else ""
     _last_dispatch = time.monotonic()
     if player is None:
         os.startfile(uri)
@@ -2332,7 +2355,8 @@ def launch_roblox(uri, settings, stop=None):
     except OSError as exc:
         raise PlayerError("Windows could not start the selected Roblox player. Check the file in Settings.") from exc
     if settings.get("roblox_version") == "current":
-        return player, f"with Current ({player.parent.name})"
+        reset = f", after switching Roblox off the {channel} test version" if channel else ""
+        return player, f"with Current ({player.parent.name}){reset}"
     return player, "with the custom Roblox player"
 
 
@@ -3019,11 +3043,15 @@ class StatsStore:
 
 # ======================================================================= engine
 class Engine(threading.Thread):
-    """Background worker: launches accounts and keeps them in game."""
+    """Background worker: launches accounts and keeps them in game. With auto (auto-rejoin) it
+    never stops by itself: a problem only delays the next launch. Without it, it's one batch."""
 
-    def __init__(self, app):
+    def __init__(self, app, auto=False):
         super().__init__(daemon=True)
         self.app = app
+        self.auto = auto
+        self.losses, self.lost_at, self.lost_launch = 0, 0.0, None
+        self.hold_until = 0.0  # no new launches before this time
         self.stop_evt = threading.Event()
         self.cmds = queue.Queue()
         self.wake = threading.Event()
@@ -3162,7 +3190,7 @@ class Engine(threading.Thread):
                 if redirected:
                     self.app.post("client_change", acc["name"], "Roblox redirected the launch to another player.")
             if before and not st["pid"] and st.get("update_failed") == "busy":
-                raise InstallerConflict("Roblox installer conflict. Rejoin paused to protect open games.")
+                raise InstallerConflict("Roblox installer conflict.")
             if st["pid"] or self.stop_evt.is_set() or st.get("update_failed") != "busy" or attempt:
                 return player, note
             if self.app:
@@ -3182,12 +3210,29 @@ class Engine(threading.Thread):
             return
         forced = forced_update_since(since)
         if forced or (len(before) >= 2 and not any(is_alive(p) for p in before)):
+            if self.auto:
+                self.delay_launches(forced, since)
+                return
             self.stop_evt.set()
             if self.app:
                 reason = "Roblox forced an update" if forced else "All previous Roblox players closed"
-                self.app.post("client_change", None, f"{reason}. NeverIdle stopped launches and auto-rejoin.")
+                self.app.post("client_change", None, f"{reason}. NeverIdle stopped the remaining launches.")
             raise PlayerError("Roblox requested a forced update or closed the existing players. "
-                              "Stopped launches and auto-rejoin to prevent a retry loop.")
+                              "Stopped the remaining launches to prevent a retry loop.")
+
+    def delay_launches(self, forced, since):
+        """Roblox closed the other games. Rejoin them, but wait longer each time it happens again,
+        so launches that close each other can't loop quickly."""
+        if self.lost_launch == since:  # this launch was already counted
+            return
+        now = time.time()
+        self.losses = self.losses + 1 if now - self.lost_at < 1200 else 1
+        self.lost_launch, self.lost_at = since, now
+        delay = min(60 * (self.losses if forced else self.losses - 1), 600)
+        self.hold_until = now + delay
+        reason = "Roblox forced an update" if forced else "All previous Roblox players closed"
+        then = f"Auto-rejoin stays on and launches again in {fmt_dur(delay, seconds=True)}" if delay else "Rejoining them"
+        self.app.post("client_change", None, f"{reason}. {then}.")
 
     def pick_launched(self, acc, st, before, deadline, since=None):
         """The process that ended up running this launch's game, or None.
@@ -3380,16 +3425,9 @@ class Engine(threading.Thread):
     def run(self):
         try:
             custom_player(self.settings())
-            if not self.stop_evt.is_set():
-                self.run_accounts()
-        except PlayerError as exc:
-            if not self.stop_evt.is_set():
-                self.app.post("client_change", None, str(exc))
-            self.app.post("player_error", str(exc))
-        except Exception as exc:
-            why = f"Auto-rejoin stopped unexpectedly ({type(exc).__name__}: {exc}). Press Start to turn it on again."
-            self.app.post("client_change", None, why)
-            self.app.post("player_error", why)
+        except Exception as exc:  # say so now; each launch checks again
+            self.app.post("player_error", f"{exc}\n\nAuto-rejoin stays on and keeps trying.")
+        self.run_accounts()
 
     def run_accounts(self):
         self.log("Auto-rejoin started.", level="info")
@@ -3399,23 +3437,31 @@ class Engine(threading.Thread):
         except Exception as e:
             self.log(f"Couldn't check already-open windows: {e}")
         while not self.stop_evt.is_set():
-            self.handle_cmds()
-            for acc in self.app.snapshot_accounts():
-                if self.stop_evt.is_set():
-                    break
-                self.handle_cmds()
-                if acc["enabled"]:
-                    self.check(acc)
-            if not self.stop_evt.is_set():
-                try:
-                    self.close_dead_windows()
-                except Exception as e:
-                    self.log(f"Couldn't check for disconnected windows: {e}")
-            if time.time() >= next_heartbeat and not self.stop_evt.is_set():
-                next_heartbeat = time.time() + HEARTBEAT_SEC
-                self.heartbeat()
-            self.wait_for_changes(self.settings()["check_interval_sec"])
+            try:
+                self.check_all()
+                if time.time() >= next_heartbeat and not self.stop_evt.is_set():
+                    next_heartbeat = time.time() + HEARTBEAT_SEC
+                    self.heartbeat()
+                self.wait_for_changes(self.settings()["check_interval_sec"])
+            except Exception as exc:
+                self.log(f"Something went wrong ({type(exc).__name__}: {exc}). Auto-rejoin stays on. "
+                         f"Retrying in {CHECK_RETRY_SEC}s.", level="error")
+                self.wait(CHECK_RETRY_SEC)
         self.log("Auto-rejoin stopped. Open Roblox windows were left running.", level="info")
+
+    def check_all(self):
+        self.handle_cmds()
+        for acc in self.app.snapshot_accounts():
+            if self.stop_evt.is_set():
+                return
+            self.handle_cmds()
+            if acc["enabled"]:
+                self.check(acc)
+        if not self.stop_evt.is_set():
+            try:
+                self.close_dead_windows()
+            except Exception as e:
+                self.log(f"Couldn't check for disconnected windows: {e}")
 
     def heartbeat(self):
         """Periodic 'still alive' line so you can tell the PC hasn't slept or shut down."""
@@ -3506,27 +3552,29 @@ class Engine(threading.Thread):
                 self.status(acc_id, "Closed (disabled)", pid=None)
 
     def check(self, acc, urgent=False):
-        """One account's check. A problem with this account never stops the others: only a
-        PlayerError (nothing can launch safely) ends auto-rejoin."""
+        """One account's check. Whatever goes wrong, this account is tried again later and the
+        others carry on."""
         st = self.st(acc["id"])
         waiting = time.time() < st["next_try"] and not st["force"]
         try:
             self.check_recent_launch()
-            if st.get("paused_for_update") and not st["force"]:
+            if time.time() < self.hold_until and not st["force"]:
                 return
-            st["paused_for_update"] = False
             self.check_account(acc, urgent)
             if not waiting:  # it ran for real, so a new failure is worth a new alert
-                st["errored"] = False
+                st["errored"] = st["update_risk"] = False
+        except InstallerConflict as exc:
+            self.retry_later(acc, st, str(exc).rstrip("."))
         except PlayerError as exc:
-            if not isinstance(exc, UnsafeRejoin):
-                raise
-            if isinstance(exc, CheckFailed):
+            if isinstance(exc, CheckFailed) or not isinstance(exc, UnsafeRejoin):
                 self.check_again(acc, st, str(exc))
                 return
-            st["paused_for_update"] = True
-            self.status(acc["id"], "Paused - Roblox update risk")
-            self.app.post("client_change", acc["name"], str(exc))
+            # launching now could close the other games: keep checking until it's safe
+            st["next_try"] = time.time() + CHECK_RETRY_SEC
+            self.status(acc["id"], "Waiting - Roblox update risk")
+            if not st.get("update_risk"):  # say it once, not once a minute
+                st["update_risk"] = True
+                self.app.post("client_change", acc["name"], f"{exc} Checking again every {CHECK_RETRY_SEC}s.")
         except CookieExpired:
             self.retry_later(acc, st, "Cookie expired")
         except Exception as exc:
@@ -3700,10 +3748,10 @@ class Engine(threading.Thread):
             self.log("Internet is back.", acc["name"], "success")
             st["offline"] = False
 
+        protect_other_games(self.launch_uid(acc, st), s, roblox_pids())
         self.status(acc["id"], "Launching...", pid=None)
         self.log("Launching...", acc["name"], "info")
         started = time.time()
-        protect_other_games(self.launch_uid(acc, st), s, roblox_pids())
         self.close_duplicates(acc, st)
         try:
             player, _ = self.dispatch_game(acc, st, s)
@@ -6376,7 +6424,7 @@ class App(tk.Tk):
         if not self.launch_ready(remote=remote):
             return
         self._player_error = None
-        self.engine = Engine(self)
+        self.engine = Engine(self, auto=True)
         self.engine.start()
         self.session_started = time.time()
         self.set_running(True)

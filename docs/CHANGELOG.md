@@ -1,5 +1,26 @@
 # Update log
 
+## v1.3.1 (unreleased)
+
+### New
+
+No new features in this release.
+
+### Changes
+
+- Auto-rejoin never turns itself off. It stays on until you click **Stop** or **Kill All Instances**, or quit.
+- Accounts that fail the build check are now checked again every minute and launch once it's safe, instead of staying paused until you step in.
+- If Roblox keeps closing your other games during launches, auto-rejoin waits longer between tries, up to 10 minutes.
+
+### Fixes
+
+- Fixed auto-rejoin turning off when several Roblox windows closed around the same time.
+- Fixed one account in a Roblox test switching your other accounts to the test version, which could force an update and close your open games. **Current** now switches Roblox back to its normal version before each launch.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — Once released, [download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.3.1/NeverIdle-Setup-1.3.1.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
 ## v1.3.0
 
 ### New

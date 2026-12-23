@@ -33,8 +33,18 @@ class EngineErrorTests(unittest.TestCase):
         self.assertEqual(len(self.posts("alert")), 1)
         self.assertFalse(self.posts("player_error"))
 
-    def test_unexpected_stop_is_reported(self):
-        with patch.object(app, "custom_player"), patch.object(self.engine, "run_accounts", side_effect=OSError("x")):
+    def test_nothing_ends_auto_rejoin_by_itself(self):
+        rounds = []
+
+        def check_all():
+            rounds.append(1)
+            if len(rounds) == 3:
+                self.engine.stop_evt.set()  # the user pressed Stop
+            raise OSError("x")
+
+        self.engine.wait = Mock()
+        with patch.object(app, "custom_player", side_effect=app.PlayerError("missing")), \
+                patch.object(self.engine, "adopt_existing"), patch.object(self.engine, "check_all", check_all):
             self.engine.run()
-        self.assertIn("stopped unexpectedly", self.posts("player_error")[0][1])
-        self.assertTrue(self.posts("client_change"))
+        self.assertEqual(len(rounds), 3)
+        self.assertEqual(len(self.posts("player_error")), 1)

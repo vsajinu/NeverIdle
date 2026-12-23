@@ -59,15 +59,55 @@ class RejoinGuardTests(unittest.TestCase):
         self.assertNotIsInstance(caught.exception, app.UnsafeRejoin)
         self.assertTrue(self.engine.stop_evt.is_set())
 
-    def test_auto_rejoin_pauses_only_risky_account_until_manual_request(self):
-        self.st.update(pid=6, force=True)
-        self.engine.check(self.acc)
-        self.assertTrue(self.st["paused_for_update"])
+    def test_risky_account_waits_and_launches_once_it_is_safe(self):
+        app.is_alive.side_effect = bool  # no window yet
+        self.st["pid"] = None
+        for _ in range(2):  # still risky: checked again, reported once
+            self.st["next_try"] = 0
+            self.engine.check(self.acc)
+            self.assertGreater(self.st["next_try"], time.time())
+        self.assertEqual(len([c for c in self.ui.post.call_args_list if c.args[0] == "client_change"]), 1)
         self.assertFalse(self.engine.stop_evt.is_set())
-        self.engine.check(self.acc)
-        app.roblox_pids.assert_called_once()
         app.kill.assert_not_called()
         app.launch_roblox.assert_not_called()
+        app.roblox_pids.return_value = set()  # the other games closed: nothing left to protect
+        self.engine.dispatch_game = Mock(return_value=(None, ""))
+        self.st["next_try"] = 0
+        self.engine.check(self.acc)
+        self.engine.dispatch_game.assert_called_once()
+
+    def test_auto_rejoin_stays_on_when_all_other_players_close(self):
+        self.engine.auto = True
+        app.is_alive.return_value = False
+        self.engine.check_account = Mock()
+        for n, delay in enumerate((0, 60, 120), 1):
+            launch = (self.pids, time.time() - n)
+            self.engine.last_protected_launch = launch
+            self.engine.hold_until = 0
+            self.engine.check(self.acc)
+            self.engine.check_launch_safety(*launch)  # the same launch isn't counted twice
+            self.assertAlmostEqual(self.engine.hold_until, time.time() + delay, delta=2)
+            self.assertEqual(self.engine.check_account.call_count, 1)  # only the first goes straight on
+        self.assertFalse(self.engine.stop_evt.is_set())
+        self.assertEqual(self.engine.losses, 3)
+        self.st["force"] = True  # Rejoin was clicked: no waiting
+        self.engine.check(self.acc)
+        self.assertEqual(self.engine.check_account.call_count, 2)
+
+    def test_auto_rejoin_stays_on_after_a_forced_update(self):
+        self.engine.auto = True
+        self.path.write_text("Update mode is chosen as FORCE. Telemetry sent")
+        self.engine.check_launch_safety(self.pids, 0.5)
+        self.assertFalse(self.engine.stop_evt.is_set())
+        self.assertAlmostEqual(self.engine.hold_until, time.time() + 60, delta=2)
+
+    def test_other_player_errors_are_retried(self):
+        self.engine.check_account = Mock(side_effect=[app.PlayerError("missing"), app.InstallerConflict("busy")])
+        for _ in range(2):
+            self.st["next_try"] = 0
+            self.engine.check(self.acc)
+            self.assertGreater(self.st["next_try"], time.time())
+        self.assertFalse(self.engine.stop_evt.is_set())
 
     def test_compatible_history_allowed_and_unknown_blocked(self):
         self.path.write_text(self.path.read_text().replace(self.other, self.build))
@@ -89,11 +129,11 @@ class RejoinGuardTests(unittest.TestCase):
             self.engine.check_launch_safety(self.pids, 0)
         self.assertTrue(self.engine.stop_evt.is_set())
 
-    def test_delayed_shutdown_blocks_next_auto_rejoin(self):
+    def test_delayed_shutdown_stops_the_rest_of_a_batch(self):
         self.engine.last_protected_launch = (self.pids, time.time() - 10)
         app.is_alive.return_value = False
         with self.assertRaises(app.PlayerError):
-            self.engine.check(self.acc, urgent=True)
+            app.quick_launch(self.acc, self.settings, worker=self.engine)
         self.assertTrue(self.engine.stop_evt.is_set())
         app.get_auth_ticket.assert_not_called()
         app.launch_roblox.assert_not_called()
@@ -111,7 +151,7 @@ class RejoinGuardTests(unittest.TestCase):
         self.st.update(uid=None, force=True)
         app.get_user.side_effect = app.CookieExpired("expired")
         self.engine.check(self.acc)
-        self.assertFalse(self.st["paused_for_update"])
+        self.assertFalse(self.st.get("update_risk"))
         self.assertGreater(self.st["next_try"], time.time())
         self.assertTrue(any("Cookie expired" in str(c) for c in self.ui.post.call_args_list))
         app.launch_roblox.assert_not_called()
@@ -128,7 +168,7 @@ class RejoinGuardTests(unittest.TestCase):
         with patch.object(app, "custom_player", return_value=None), \
                 patch.object(app, "log_marks", side_effect=lambda text, _: (-1, 5 if text else -1, -1, "x")):
             self.engine.check(self.acc)
-            self.assertFalse(self.st["paused_for_update"])
+            self.assertFalse(self.st.get("update_risk"))
             app.kill.assert_not_called()
             self.engine.check(self.acc)  # still waiting
             app.live_roblox_version.assert_called_once()
