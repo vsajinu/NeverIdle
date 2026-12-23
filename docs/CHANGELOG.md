@@ -1,26 +1,5 @@
 # Update log
 
-## v1.3.1 (unreleased)
-
-### New
-
-No new features in this release.
-
-### Changes
-
-- Auto-rejoin never turns itself off. It stays on until you click **Stop** or **Kill All Instances**, or quit.
-- Accounts that fail the build check are now checked again every minute and launch once it's safe, instead of staying paused until you step in.
-- If Roblox keeps closing your other games during launches, auto-rejoin waits longer between tries, up to 10 minutes.
-
-### Fixes
-
-- Fixed auto-rejoin turning off when several Roblox windows closed around the same time.
-- Fixed one account in a Roblox test switching your other accounts to the test version, which could force an update and close your open games. **Current** now switches Roblox back to its normal version before each launch.
-
-The installer is unsigned, so Windows SmartScreen may show a warning.
-
-**Windows 10 version 1809 or later, or Windows 11 (x64)** — Once released, [download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.3.1/NeverIdle-Setup-1.3.1.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
-
 ## v1.3.0
 
 ### New
@@ -29,7 +8,9 @@ The installer is unsigned, so Windows SmartScreen may show a warning.
 
 ### Changes
 
-- Auto-rejoin tries again after a minute when a build check can't finish, such as during a short network outage. It still waits for you when the builds don't match.
+- Auto-rejoin never turns itself off. It stays on until you click **Stop** or **Kill All Instances**, or quit.
+- Auto-rejoin checks again every minute when an account fails the build check, and launches it once it's safe. You no longer have to step in.
+- If Roblox keeps closing your other games during launches, auto-rejoin waits longer between tries, up to 10 minutes.
 - **Launch Selected** skips an account that fails the build check and launches the rest, then lists what it skipped.
 - The latest warning or error now shows at the bottom of the window. Click it to dismiss it.
 - The activity log now keeps your current and previous sessions, so you can check what happened after a crash or restart.
@@ -38,11 +19,13 @@ The installer is unsigned, so Windows SmartScreen may show a warning.
 
 ### Fixes
 
+- Fixed auto-rejoin turning off when several Roblox windows closed around the same time.
+- Fixed one account in a Roblox test switching your other accounts to the test version, which could force an update and close your open games. **Current** now switches Roblox back to its normal version before each launch.
 - Fixed **Rich Discord Presence** taking a while to show or clear on your profile. It now updates as soon as you click the checkbox.
 - Fixed accounts staying selected when you click below the last row, elsewhere outside the list, or switch to another app.
 - Fixed statuses, Remote and Discord alerts freezing until a restart after a single error, such as a briefly locked settings file.
 - Fixed Remote commands and alerts waiting behind a pop-up that nobody at the PC had answered.
-- Fixed one account's unexpected error silently turning off auto-rejoin for every account. NeverIdle now retries that account and tells you.
+- Fixed one account's unexpected error stopping auto-rejoin for every account. That account is now retried, and you're told about it.
 - Fixed NeverIdle not opening when Windows can no longer unlock your saved logins, such as after moving to another PC. It now backs up your settings, resets only what can't be unlocked, and tells you what to add again.
 - Fixed an expired login showing as a Roblox update risk. It now says the cookie expired.
 - Fixed a rare case where NeverIdle could close another program that Windows had given a closed Roblox window's process ID.
