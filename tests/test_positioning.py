@@ -41,6 +41,7 @@ class PositioningTests(unittest.TestCase):
                 patch.object(app.time, "sleep"), patch.object(app, "ctypes") as native, \
                 patch.object(app, "game_windows", return_value=[(11, 1)]), \
                 patch.object(app, "find_log_for_pid", return_value=log), \
+                patch.object(app, "log_userid", return_value=42), \
                 patch.object(app, "make_fullscreen") as maximize, \
                 patch.object(app, "deploy_position") as deploy:
             native.windll.user32.IsWindow.return_value = False

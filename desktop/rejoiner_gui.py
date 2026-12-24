@@ -230,6 +230,8 @@ DEFAULT_PATTERNS = [
     r"Lost connection with reason(?:[ :#=]*\d+\b)?",
     r"Sending disconnect with reason(?:[ :#=]*\d+\b)?",
     r"Disconnection Notification",
+    # The only line a game that ran out of memory still writes. Not 285: leaving by yourself.
+    r"disconnect reason to (?:17|26[4-9]|27[0-9]|28[0-46-9]|5[0-9]{2}|7[0-9]{2})\b",
     r"Server Kick Message",                  # kicked (267)
     r"You (were|have been) kicked",
     r"Error Code: ?\d{3}",                   # any 3-digit Roblox error code
@@ -243,6 +245,17 @@ DEFAULT_PATTERNS = [
 RETIRED_PATTERNS = {
     r"ID ?= ?(17|26[4-9]|27[0-9]|28[0-9]|5[0-9]{2}|7[0-9]{2})\b",  # matched "Assigned peer id = 17"
 }
+
+
+# A game that ran out of memory repeats these lines until its log is gigabytes long.
+SPAM_RE = re.compile(rb"[^\n]*\] Exception caught [^\n]*\n")
+LOG_CHUNK = 4 << 20  # logs are read in pieces, so a huge one never has to fit in memory
+LOG_OVERLAP = 256    # kept from the last piece, for a line split between two of them
+
+
+def new_log_info(path):
+    """What PresenceWatcher.update_log keeps about one Roblox log."""
+    return {"path": path, "pos": 0, "uid": None, "join": -1, "dc": -1, "home": -1, "reason": ""}
 
 
 def log_marks(text, patterns):
@@ -1489,7 +1502,7 @@ def discord_image(size, color=FG):
 
 
 def disconnect_detail(reason):
-    code = re.search(r"\b(?:error code\s*:|reason[ :#=]*|ID\s*=)\s*(\d+)\b", reason, re.I)
+    code = re.search(r"\b(?:error code\s*:|reason(?: to)?[ :#=]*|ID\s*=)\s*(\d+)\b", reason, re.I)
     return f"Error Code: {code[1]}" if code else "Disconnect"
 
 
@@ -2403,13 +2416,32 @@ def find_log_for_pid(pid):
 def window_userid(pid):
     """The Roblox user ID a window is logged in as (from its log), or None if not known yet."""
     path = find_log_for_pid(pid)
-    if not path:
-        return None
-    try:
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            return last_userid(f.read())
-    except OSError:
-        return None
+    return log_userid(path) if path else None
+
+
+_log_uids = {}  # log path -> (bytes read, end of what was read, last user ID)
+_log_uids_lock = threading.Lock()
+
+
+def log_userid(path):
+    """The last user ID in a log. Only reads what was added since the last call."""
+    with _log_uids_lock:
+        pos, tail, uid = _log_uids.get(path, (0, b"", None))
+        try:
+            with open(path, "rb") as f:
+                if f.seek(0, os.SEEK_END) < pos:
+                    pos, tail, uid = 0, b"", None
+                f.seek(pos)
+                while chunk := f.read(LOG_CHUNK):
+                    pos += len(chunk)
+                    raw = tail + chunk
+                    tail = raw[-LOG_OVERLAP:]
+                    found = last_userid(SPAM_RE.sub(b"", raw).decode("latin1"))
+                    uid = uid if found is None else found
+        except OSError:
+            return None
+        _log_uids[path] = pos, tail, uid
+        return uid
 
 
 # ====================================================================== browser
@@ -3288,12 +3320,20 @@ class Engine(threading.Thread):
         account's last login line. A fresh process: from the start."""
         if not st["log_path"] or not st.get("uid"):
             return 0
+        login = re.compile(rb"\buserid:%d\b" % st["uid"], re.IGNORECASE)
+        start, pos, tail = 0, 0, b""
         try:
-            raw = Path(st["log_path"]).read_bytes()
+            with open(st["log_path"], "rb") as f:
+                while chunk := f.read(LOG_CHUNK):
+                    raw = tail + chunk
+                    if login.search(SPAM_RE.sub(b"", raw)):
+                        for m in login.finditer(raw):
+                            start = pos - len(tail) + m.start()
+                    pos += len(chunk)
+                    tail = raw[-LOG_OVERLAP:]
         except OSError:
             return 0
-        found = list(re.finditer(rb"\buserid:%d\b" % st["uid"], raw, re.IGNORECASE))
-        return found[-1].start() if found else 0
+        return start
 
     def managed_uids(self):
         """Roblox user IDs of the enabled accounts in this app (the only windows it may close)."""
@@ -3323,23 +3363,11 @@ class Engine(threading.Thread):
                 path = find_log_for_pid(pid)
                 if not path:
                     continue
-                info = self.others[pid] = {"path": path, "pos": 0, "dc": -1, "join": -1, "uid": None}
+                info = self.others[pid] = new_log_info(path)
             try:
-                with open(info["path"], "rb") as f:
-                    f.seek(info["pos"])
-                    chunk = f.read()
+                PresenceWatcher.update_log(info, patterns)
             except OSError:
                 continue
-            base, info["pos"] = info["pos"], info["pos"] + len(chunk)
-            text = chunk.decode("utf-8", "ignore")
-            uid = last_userid(text)
-            if uid:
-                info["uid"] = uid  # latest login (a tray process can switch account)
-            for m in IN_GAME_RE.finditer(text):
-                info["join"] = base + m.start()
-            for p in patterns:
-                for m in p.finditer(text):
-                    info["dc"] = max(info["dc"], base + m.start())
             # it disconnected after the last time it joined a game -> dead window
             if info["dc"] > info["join"] and info["uid"] in managed:
                 kill(pid)
@@ -3495,22 +3523,22 @@ class Engine(threading.Thread):
 
         # which account is each window logged in as?
         managed = self.managed_uids()
-        windows = {}  # user id -> (pid, log path, log text, log size in bytes)
+        patterns = self.app.patterns()
+        windows = {}  # user id -> (pid, what its log says)
         for pid in pids:
             path = find_log_for_pid(pid)
             if not path:
                 continue
+            info = new_log_info(path)
             try:
-                raw = path.read_bytes()
+                PresenceWatcher.update_log(info, patterns)
             except OSError:
                 continue
-            text = raw.decode("utf-8", "ignore")
-            uid = last_userid(text)
+            uid = info["uid"]
             if uid:
                 if uid in windows and uid in managed:  # two windows on one of our accounts:
                     kill(windows[uid][0])                # keep one, close the other
-                windows[uid] = (pid, path, text, len(raw))
-        patterns = self.app.patterns()
+                windows[uid] = (pid, info)
 
         for acc in self.app.snapshot_accounts():
             if not acc["enabled"] or self.stop_evt.is_set():
@@ -3519,10 +3547,10 @@ class Engine(threading.Thread):
             uid = self.account_uid(acc, st)
             if not uid or uid not in windows:
                 continue
-            pid, path, text, size = windows.pop(uid)
-            join, dc, home, _ = log_marks(text, patterns)
+            pid, info = windows.pop(uid)
+            join, dc, home = info["join"], info["dc"], info["home"]
             if join >= 0 and join > max(dc, home):
-                st.update(pid=pid, watching=pid, log_path=path, log_pos=size,
+                st.update(pid=pid, watching=pid, log_path=info["path"], log_pos=info["pos"],
                           in_game=True, hung=0, launched_at=time.time(), next_try=0)
                 self.status(acc["id"], "Running (was already in game)", pid=pid)
                 self.log(f"Already in game (PID {pid}) - leaving it alone.", acc["name"], "success")
@@ -3695,7 +3723,7 @@ class Engine(threading.Thread):
         except OSError:
             return ""
         st["log_pos"] += len(raw)
-        return raw.decode("utf-8", "ignore")
+        return SPAM_RE.sub(b"", raw).decode("utf-8", "ignore")
 
     def retry_later(self, acc, st, why):
         if st["down"]:
@@ -3933,8 +3961,7 @@ class PresenceWatcher(threading.Thread):
                     self.retry_log[pid] = now + 0.5
                     continue
                 self.retry_log.pop(pid, None)
-                info = self.windows[pid] = {"path": path, "pos": 0, "uid": None,
-                                            "join": -1, "dc": -1, "home": -1, "reason": ""}
+                info = self.windows[pid] = new_log_info(path)
             try:
                 self.update_log(info, patterns)
             except OSError:
@@ -3958,13 +3985,23 @@ class PresenceWatcher(threading.Thread):
             info.update(pos=0, uid=None, uid_start=-1, join=-1, dc=-1, home=-1, reason="", tail=b"", channel=None)
         with path.open("rb") as f:
             f.seek(info["pos"])
-            chunk = f.read()
+            while chunk := f.read(LOG_CHUNK):
+                PresenceWatcher.read_log_chunk(info, chunk, patterns)
+
+    @staticmethod
+    def read_log_chunk(info, chunk, patterns):
         # Keep a short overlap for messages split between two writes.
         tail = info.get("tail", b"")
         base = info["pos"] - len(tail)
         raw = tail + chunk
         info["pos"] += len(chunk)
-        info["tail"] = raw[-256:]
+        info["tail"] = raw[-LOG_OVERLAP:]
+        slim = SPAM_RE.sub(b"", raw)
+        if len(slim) < len(raw) // 2:  # mostly spam: only look closer if the rest says something
+            rest = slim.decode("latin1")
+            if (max(log_marks(rest, patterns)[:3]) < 0 and not USERID_RE.search(rest)
+                    and not CHANNEL.search(rest)):
+                return
         # Log markers are ASCII. One character per byte keeps offsets comparable
         # with the engine's binary log cursor even after non-ASCII chat messages.
         text = raw.decode("latin1")
@@ -4139,11 +4176,11 @@ def position_when_ready(uid, acc, timeout=180):
                 path = find_log_for_pid(pid)
                 if not path:
                     continue
+                if log_userid(path) != uid:
+                    continue
                 try:
                     text = path.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
-                    continue
-                if last_userid(text) != uid:
                     continue
                 stages = STAGE_RE.findall(text)
                 if stages and stages[-1] == "UGCGame":
@@ -4894,25 +4931,39 @@ class App(tk.Tk):
                 return tree.identify_row(y + 1)
         return row
 
+    def click_account(self, row, state):
+        """Click picks only this account, Ctrl+click adds or removes it, and Shift+click
+        picks everything from the last clicked account to this one."""
+        rows = self.tree.get_children()
+        anchor = self.tree.focus()
+        self.tree.focus_set()
+        if state & 0x0001 and anchor in rows:  # Shift: the anchor stays put
+            first, last = sorted((rows.index(anchor), rows.index(row)))
+            self.tree.selection_set(rows[first:last + 1])
+            return
+        if state & 0x0004:  # Ctrl
+            self.tree.selection_toggle(row)
+        else:
+            self.tree.selection_set((row,))
+        self.tree.focus(row)
+
     def dot_click(self, e):
-        """Toggle the same account as a click in the main list."""
+        """Same as a click on that account in the main list."""
         row = self.account_row_at(self.dot_tree, e.y)
         if row and self.tree.exists(row):
-            self.tree.selection_toggle(row)
-            self.tree.focus(row)
-            self.tree.focus_set()
+            self.click_account(row, e.state)
         else:
             self.clear_account_selection()
         return "break"
 
     def edit_clicked_account(self, e):
-        # The first click may have just deselected this account.
         self.drag = None
         row = self.account_row_at(e.widget, e.y)
         if row and self.tree.exists(row):
-            self.tree.selection_add(row)
-            self.tree.focus(row)
-            self.edit([row])
+            if e.state & 0x0005:  # quick Shift / Ctrl clicks are for selecting
+                self.click_account(row, e.state)
+            else:
+                self.edit([row])
             return "break"
 
     # ------------------------------------------------------------ reordering
@@ -4924,15 +4975,16 @@ class App(tk.Tk):
             if self.tree.identify_region(e.x, e.y) not in ("heading", "separator"):
                 return "break"
             return
-        modifier = e.state & 0x0005  # Shift / Ctrl clicks are for selecting
-        if row and not modifier and self.tree.identify_region(e.x, e.y) == "cell":
+        self.drag = None
+        if self.tree.identify_region(e.x, e.y) != "cell":
+            return
+        if e.state & 0x0005:  # Shift / Ctrl clicks are for selecting
+            self.click_account(row, e.state)
+        else:
+            # Select on release, so dragging can move several selected accounts.
             self.drag = {"row": row, "moved": False}
             self.tree.focus_set()
-            self.tree.focus(row)
-            # Defer toggling until release so dragging keeps the selection intact.
-            return "break"
-        else:
-            self.drag = None
+        return "break"
 
     def drag_motion(self, e):
         if not self.drag:
@@ -4964,7 +5016,7 @@ class App(tk.Tk):
             self.tree.configure(cursor="hand2")
             self.save_order()
         elif drag and self.account_row_at(self.tree, e.y) == drag["row"]:
-            self.tree.selection_toggle(drag["row"])
+            self.click_account(drag["row"], 0)
 
     def move_selected(self, step):
         sel = list(self.tree.selection())

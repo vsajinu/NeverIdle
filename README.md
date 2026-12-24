@@ -44,7 +44,7 @@ With **Launch Selected**, NeverIdle retries an installer conflict once, and only
 |:---|:---:|
 | Multiple Windows | Run several Roblox windows at once, one account each |
 | Auto-Rejoin | Checks every window every few seconds and rejoins the account if it crashed, closed, froze, got disconnected or kicked, sits on the home screen, or never got into a game. If the internet drops, it waits for it to come back |
-| Launch Selected | Launches only the accounts you pick, without turning on auto-rejoin |
+| Launch Selected | Launches only the accounts you pick, without turning on auto-rejoin. Click an account to pick it, hold **Ctrl** to pick more, or hold **Shift** to pick a range |
 | Positioning | **Save** records the location, size and stacking order of all matched Roblox windows. After relaunching, wait for the accounts to appear online and choose **Deploy**. Closed accounts keep their saved positions. |
 | Online Dots | Shows which accounts are **in game** (green) or **online** (blue), even when auto-rejoin is off |
 | Runtime and PID | Shows how long each account's Roblox window has been open and its process ID, even when auto-rejoin is off |

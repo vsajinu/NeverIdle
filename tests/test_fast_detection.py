@@ -167,6 +167,50 @@ class FastDetectionTests(unittest.TestCase):
         self.assertFalse(self.engine.wake.is_set())
         self.assertFalse(any(c.args[0] == "alert" for c in self.ui.post.call_args_list))
 
+    SPAM = (b"2026-12-24T13:04:51.906Z,1.9,4860,6 [FLog::Error] Exception caught in FunctionScriptSlotImpl. "
+            b"Not enough resources to create a thread for callback execution\n")
+    IDLE_KICK = (b"2026-12-24T13:04:51.906Z,1.9,4860,6,Info [DFLog::NetworkClient] Client:Disconnect setting "
+                 b"replicator disconnect reason to 278\n")
+
+    def test_idle_kick_after_running_out_of_memory(self):
+        with patch.object(app, "LOG_CHUNK", 1000), self.path.open("ab") as f:
+            f.write(self.SPAM * 50 + self.IDLE_KICK + self.SPAM * 50)
+            f.flush()
+            self.w.scan()
+        self.assertEqual(self.w.last["a"], "online")
+        self.ui.post.assert_any_call("alert", "disconnect", "Player", "Error Code: 278")
+        with patch.object(self.engine, "restart") as restart:
+            self.engine.check_account(self.acc)
+        restart.assert_called_once()
+
+    def test_start_closes_a_game_that_was_kicked_long_ago(self):
+        for line, closed in ((self.IDLE_KICK, True), (b"", False),
+                             (self.IDLE_KICK.replace(b"278", b"285"), False)):
+            with self.subTest(line=line), patch.object(app, "LOG_CHUNK", 1000):
+                self.kill.reset_mock()
+                self.st.update(pid=None, in_game=False, log_pos=0)
+                self.path.write_bytes(b"! Joining game\nuserid:42\nsetStage: (stage:UGCGame)\n"
+                                      + self.SPAM * 50 + line + self.SPAM * 50)
+                app._log_uids.clear()
+                with patch.object(self.engine, "wait", return_value=False):
+                    self.engine.adopt_existing()
+                self.assertEqual(self.kill.called, closed)
+                self.assertEqual(self.st["in_game"], not closed)
+                if not closed:
+                    self.assertEqual(self.st["log_pos"], self.path.stat().st_size)
+
+    def test_log_userid_reads_only_new_lines(self):
+        with patch.object(app, "LOG_CHUNK", 16):
+            for text, uid in ((b"userid:4", 4), (b"2\n", 42), (self.SPAM, 42), (b"userid:99\n", 99)):
+                with self.path.with_name("new.log").open("ab") as f:
+                    f.write(text)
+                self.assertEqual(app.log_userid(self.path.with_name("new.log")), uid)
+            self.path.with_name("new.log").write_bytes(b"userid:7\n")
+            self.assertEqual(app.log_userid(self.path.with_name("new.log")), 7)
+            self.st["uid"] = 42
+            self.path.write_bytes(b"userid:42\n" + self.SPAM + b"userid:42\nx\n")
+            self.assertEqual(self.engine.launch_log_start(self.st), 10 + len(self.SPAM))
+
     def test_quick_status_only_exposes_dots(self):
         self.ui.presence = {"a": "online", "deleted": "game"}
         web = app.WebView(self.ui, "https://example.org", "test")

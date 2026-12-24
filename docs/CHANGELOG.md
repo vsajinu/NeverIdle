@@ -1,5 +1,20 @@
 # Update log
 
+## v1.3.1
+
+### Changes
+
+- Clicking an account now selects only that one. Hold **Ctrl** to select more than one, or **Shift** to select a range.
+
+### Fixes
+
+- Fixed auto-rejoin missing a disconnect when a game had run out of memory, usually after a day or more open. The window sat on "Disconnected" while NeverIdle still counted it as in game.
+- Fixed NeverIdle freezing or using a lot of memory on **Start** when a Roblox log had grown to several gigabytes.
+
+The installer is unsigned, so Windows SmartScreen may show a warning.
+
+**Windows 10 version 1809 or later, or Windows 11 (x64)** — [Download the installer ZIP](https://github.com/vsajinu/NeverIdle/releases/download/v1.3.1/NeverIdle-Setup-1.3.1.zip), choose **Extract All**, then run the installer from the extracted folder. If SmartScreen appears, choose **More info → Run anyway** only if you trust the download.
+
 ## v1.3.0
 
 ### New
